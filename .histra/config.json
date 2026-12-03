@@ -1,7 +1,7 @@
 {
     "ledger": {
         "kind": "sqlite",
-        "path": ".pirr/store.sqlite"
+        "path": ".histra/store.sqlite"
     },
     "repository": {
         "identity": "8648f39b-b10d-4388-81ca-79b747d1b48f"
