@@ -8,6 +8,7 @@ use super::git::{GitState, Head};
 use super::input::{Dollars, Field, Input, Period, SpendLimit, Window};
 use super::spend::Pace;
 use super::style::{Color, Line};
+use crate::restart::RestartCommands;
 
 const CONTEXT_TOKENS_YELLOW_MIN: u64 = 100_000;
 const CONTEXT_TOKENS_RED_MIN: u64 = 200_000;
@@ -28,7 +29,7 @@ pub struct Facts<'a> {
     pub now: &'a Zoned,
     pub home: Option<&'a str>,
     pub git: Option<&'a GitState>,
-    pub histra_checkout: bool,
+    pub restart_commands: &'a RestartCommands,
     /// The spend limit's spend at the day's first reading, where it is known.
     pub day_start_usd: Option<f64>,
 }
@@ -166,10 +167,9 @@ fn cache_state(line: &mut Line, input: &Input, facts: &Facts) {
         }
     } else {
         line.push_after(" · ", "cold", Color::Red);
-        let hint = if facts.histra_checkout {
-            "/clear → /histra:pickup"
-        } else {
-            "/clear"
+        let hint = match facts.restart_commands.first() {
+            Some(command) => format!("/clear → {command}"),
+            None => "/clear".to_owned(),
         };
         line.push_after(" · ", hint, Color::Plain);
     }

@@ -26,7 +26,6 @@ impl<T> Field<T> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Input {
     pub current_dir: Field<String>,
-    pub project_dir: Field<String>,
     pub model_id: Field<String>,
     pub model_display_name: Field<String>,
     pub effort: Field<String>,
@@ -98,7 +97,6 @@ impl Input {
         };
         Self {
             current_dir,
-            project_dir: text(input, "/workspace/project_dir"),
             model_id: text(input, "/model/id"),
             model_display_name: text(input, "/model/display_name"),
             effort: text(input, "/effort/level"),

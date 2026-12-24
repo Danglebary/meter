@@ -1,25 +1,27 @@
-//! The context-cap section: the main threads priced as if each session restarted through a
-//! pickup before a call would send more than a cap, beside the pickup turns that price a
-//! restart and set the context it leaves.
-
+use super::content::Prompt;
 use super::price::{Cost, cost};
 use super::range::Thread;
 use super::sessions::spread;
 use super::tally::{add, count_one, plus};
 use super::transcript::{Call, Transcript, Usage};
+use crate::restart::RestartCommands;
 
-/// The context-cap section. Every amount is in nanodollars; a call the price table lacks
-/// costs nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
+pub struct CapInput<'a> {
+    pub transcripts: &'a [Transcript],
+    pub cap: Option<u64>,
+    pub restart_commands: &'a RestartCommands,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapSection {
-    /// The pickup turns opening a main session in the range, where any did.
-    pub pickup: Option<Pickup>,
+    pub restart_commands: RestartCommands,
+    pub restart_turns: Option<RestartTurns>,
     pub simulation: Simulation,
 }
 
-/// The pickup turns a restart is priced at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Pickup {
+pub struct RestartTurns {
     pub turns: u64,
     /// What one turn's calls cost, at the median.
     pub median_nanodollars: u64,
@@ -32,12 +34,13 @@ pub struct Pickup {
 pub enum Simulation {
     /// No cap was given.
     NoCap,
-    /// No pickup turn opened a main session, so a restart has no price.
-    NoPickupTurn {
+    NoRestartCommand {
         cap: u64,
     },
-    /// The cap is at or below the context a pickup turn ends at, so a restart drops nothing.
-    CapAtOrBelowPickup {
+    NoRestartTurn {
+        cap: u64,
+    },
+    CapAtOrBelowRestart {
         cap: u64,
     },
     Ran(Outcome),
@@ -55,7 +58,6 @@ pub struct Outcome {
     pub as_run: u128,
     /// The main threads' input side with each call's context less its dropped amount.
     pub simulated: u128,
-    /// What the restarts' pickup turns cost.
     pub restart_cost: u128,
 }
 
@@ -86,26 +88,44 @@ pub enum Difference {
     Added(u128),
 }
 
-/// The context-cap section of the main threads in `transcripts` under `cap`.
 #[must_use]
-pub fn cap_section(transcripts: &[Transcript], cap: Option<u64>) -> CapSection {
-    let pickup = pickup(transcripts);
-    let simulation = match (cap, pickup) {
+pub fn cap_section(input: CapInput<'_>) -> CapSection {
+    let CapInput {
+        transcripts,
+        cap,
+        restart_commands,
+    } = input;
+    let restart_turns = restart_turns(transcripts, restart_commands);
+    let simulation = match (cap, restart_turns) {
         (None, _) => Simulation::NoCap,
-        (Some(cap), None) => Simulation::NoPickupTurn { cap },
-        (Some(cap), Some(pickup)) => {
+        (Some(cap), None) => {
+            if restart_commands.is_empty() {
+                Simulation::NoRestartCommand { cap }
+            } else {
+                Simulation::NoRestartTurn { cap }
+            }
+        }
+        (Some(cap), Some(restart_turns)) => {
             let limits = Limits {
                 cap,
-                floor: pickup.median_context,
+                floor: restart_turns.median_context,
             };
             if cap > limits.floor {
-                Simulation::Ran(outcome(transcripts, limits, pickup.median_nanodollars))
+                Simulation::Ran(outcome(
+                    transcripts,
+                    limits,
+                    restart_turns.median_nanodollars,
+                ))
             } else {
-                Simulation::CapAtOrBelowPickup { cap }
+                Simulation::CapAtOrBelowRestart { cap }
             }
         }
     };
-    CapSection { pickup, simulation }
+    CapSection {
+        restart_commands: restart_commands.clone(),
+        restart_turns,
+        simulation,
+    }
 }
 
 fn main_threads(transcripts: &[Transcript]) -> impl Iterator<Item = &Transcript> {
@@ -114,21 +134,30 @@ fn main_threads(transcripts: &[Transcript]) -> impl Iterator<Item = &Transcript>
         .filter(|transcript| transcript.thread == Thread::Main)
 }
 
-/// The pickup turns opening a main session that began in the range, where any holds a call.
-fn pickup(transcripts: &[Transcript]) -> Option<Pickup> {
+fn restart_turns(
+    transcripts: &[Transcript],
+    restart_commands: &RestartCommands,
+) -> Option<RestartTurns> {
     let mut costs = Vec::new();
     let mut contexts = Vec::new();
     for transcript in main_threads(transcripts) {
         if transcript.before_range.is_some() {
             continue;
         }
-        let Some(turn) = transcript.pickup_turn else {
+        let Some(opening) = &transcript.opening else {
             continue;
         };
+        let restarts = match &opening.prompt {
+            Prompt::SlashCommand(command) => restart_commands.names(command),
+            Prompt::Other => false,
+        };
+        if !restarts {
+            continue;
+        }
         let calls: Vec<&Call> = transcript
             .calls
             .iter()
-            .filter(|call| turn.holds(call.timestamp))
+            .filter(|call| opening.turn.holds(call.timestamp))
             .collect();
         let Some(last) = calls.last() else {
             continue;
@@ -144,16 +173,16 @@ fn pickup(transcripts: &[Transcript]) -> Option<Pickup> {
     assert_eq!(
         costs.len(),
         contexts.len(),
-        "each pickup turn has a cost and a context"
+        "each restart turn has a cost and a context"
     );
     let median_nanodollars = spread(&costs)?.median;
     let Some(context) = spread(&contexts) else {
-        unreachable!("pickup turns holding a cost hold a context")
+        unreachable!("restart turns holding a cost hold a context")
     };
     let Ok(turns) = u64::try_from(costs.len()) else {
         unreachable!("a count of turns fits a u64")
     };
-    Some(Pickup {
+    Some(RestartTurns {
         turns,
         median_nanodollars,
         median_context: context.median,

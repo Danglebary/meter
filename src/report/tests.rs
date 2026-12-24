@@ -621,6 +621,7 @@ mod given_a_report_to_render {
             transcripts,
             unread: 0,
             cap: None,
+            restart_commands: &RestartCommands::default(),
         })
     }
 
@@ -690,8 +691,8 @@ The model's own output
   output            0.0M tokens   $0.00
   of it, thinking   0.0M tokens   $0.00
 
-Context cap: none given; `--cap <tokens>` simulates restarting each main session through a pickup before a call would pass it.
-  No pickup turn opens a main session in the range.
+Context cap: none given; `--cap <tokens>` simulates restarting each main session before a call would pass it.
+  `METER_RESTART_COMMANDS` names no restart command, so no restart is priced.
 "
         );
     }
@@ -1361,8 +1362,10 @@ mod given_items_carried_in_a_context {
     }
 }
 
-const PICKUP_PROMPT: &str =
-    "<command-message>histra:pickup</command-message>\n<command-name>/histra:pickup</command-name>";
+const RESTART_COMMANDS: &str = "/resume-work /team:resume-work";
+const RESTART_PROMPT: &str =
+    "<command-message>resume-work</command-message>\n<command-name>/resume-work</command-name>";
+const CLEAR_PROMPT: &str = "<command-name>/clear</command-name>\n            <command-message>clear</command-message>\n            <command-args></command-args>";
 
 /// A user record at `at` whose content is the text `text`.
 fn prompt_line(at: &str, text: &str) -> String {
@@ -1398,17 +1401,27 @@ fn folded_lines(lines: &[String], range: Range) -> Transcript {
     fold.finish("s1".to_owned(), Thread::Main)
 }
 
-/// A main session opening on a pickup turn of two calls reading 50k and then 80k tokens
-/// from the cache, $0.026, then a typed prompt and a call reading 81k.
-fn picked_up(range: Range) -> Transcript {
+fn restarted(range: Range) -> Transcript {
     let lines = [
-        prompt_line("2026-10-30T09:00:00Z", PICKUP_PROMPT),
+        prompt_line("2026-10-30T09:00:00Z", RESTART_PROMPT),
         reading_line("p1", "2026-10-30T09:00:01Z", 50_000),
         reading_line("p2", "2026-10-30T09:00:02Z", 80_000),
         prompt_line("2026-10-30T09:01:00Z", "go on"),
         reading_line("p3", "2026-10-30T09:01:01Z", 81_000),
     ];
     folded_lines(&lines, range)
+}
+
+fn restart_commands() -> RestartCommands {
+    RestartCommands::read(RESTART_COMMANDS).commands
+}
+
+fn section(transcripts: &[Transcript], cap: Option<u64>) -> CapSection {
+    cap_section(CapInput {
+        transcripts,
+        cap,
+        restart_commands: &restart_commands(),
+    })
 }
 
 mod given_a_user_records_prompt {
@@ -1422,7 +1435,7 @@ mod given_a_user_records_prompt {
     }
 
     #[test]
-    fn when_read_then_a_typed_text_or_slash_command_opens_a_turn_and_a_pickup_is_named() {
+    fn when_read_then_a_typed_text_or_slash_command_opens_a_turn_and_the_command_is_named() {
         let result = UserBlock::ToolResult(ToolResult {
             tool_use_id: "t1".to_owned(),
             is_error: false,
@@ -1430,17 +1443,19 @@ mod given_a_user_records_prompt {
             persisted_output: None,
         });
         let rows = [
-            (text(PICKUP_PROMPT), Some(Prompt::Pickup)),
             (
-                text(
-                    "<command-message>pirr:pickup</command-message>\n<command-name>/pirr:pickup</command-name>",
-                ),
-                Some(Prompt::Pickup),
+                text(RESTART_PROMPT),
+                Some(Prompt::SlashCommand("/resume-work".to_owned())),
+            ),
+            (
+                text(CLEAR_PROMPT),
+                Some(Prompt::SlashCommand("/clear".to_owned())),
             ),
             (
                 text("<command-message>x</command-message><command-name>/x</command-name>"),
-                Some(Prompt::Other),
+                Some(Prompt::SlashCommand("/x".to_owned())),
             ),
+            (text("<command-name>/unended"), Some(Prompt::Other)),
             (text("please continue"), Some(Prompt::Other)),
             (text("<bash-input>ls</bash-input>"), Some(Prompt::Other)),
             (text("<system-reminder>x</system-reminder>"), None),
@@ -1482,28 +1497,40 @@ mod given_a_transcripts_prompts {
     use super::*;
 
     #[test]
-    fn when_its_first_prompt_runs_a_pickup_then_the_turn_runs_up_to_the_second_prompt() {
-        let transcript = picked_up(Range::default());
+    fn when_folded_then_the_first_opens_a_turn_running_up_to_the_second() {
+        let transcript = restarted(Range::default());
 
         assert_eq!(
-            transcript.pickup_turn,
-            Some(Turn {
-                start: instant("2026-10-30T09:00:00Z"),
-                end: Some(instant("2026-10-30T09:01:00Z")),
+            transcript.opening,
+            Some(Opening {
+                prompt: Prompt::SlashCommand("/resume-work".to_owned()),
+                turn: Turn {
+                    start: instant("2026-10-30T09:00:00Z"),
+                    end: Some(instant("2026-10-30T09:01:00Z")),
+                },
             })
         );
     }
 
     #[test]
-    fn when_its_first_prompt_is_another_then_a_later_pickup_opens_no_pickup_turn() {
+    fn when_it_opens_on_a_clear_then_the_prompt_after_it_opens_the_turn() {
         let lines = [
-            prompt_line("2026-10-30T09:00:00Z", "hello"),
-            reading_line("p1", "2026-10-30T09:00:01Z", 50_000),
-            prompt_line("2026-10-30T09:01:00Z", PICKUP_PROMPT),
-            reading_line("p2", "2026-10-30T09:01:01Z", 80_000),
+            prompt_line("2026-10-30T08:59:00Z", CLEAR_PROMPT),
+            prompt_line("2026-10-30T09:00:00Z", RESTART_PROMPT),
+            reading_line("p1", "2026-10-30T09:00:01Z", 80_000),
+            prompt_line("2026-10-30T09:01:00Z", "go on"),
         ];
 
-        assert_eq!(folded_lines(&lines, Range::default()).pickup_turn, None);
+        assert_eq!(
+            folded_lines(&lines, Range::default()).opening,
+            Some(Opening {
+                prompt: Prompt::SlashCommand("/resume-work".to_owned()),
+                turn: Turn {
+                    start: instant("2026-10-30T09:00:00Z"),
+                    end: Some(instant("2026-10-30T09:01:00Z")),
+                },
+            })
+        );
     }
 }
 
@@ -1511,24 +1538,24 @@ mod given_a_context_cap {
     use super::*;
 
     const CAP_TOKENS: u64 = 180_000;
-    /// What the pickup session's calls cost on the input side, as run, all under the cap.
-    const PICKED_UP_INPUT_SIDE_NANODOLLARS: u128 = 42_200_000;
+    const RESTARTED_INPUT_SIDE_NANODOLLARS: u128 = 42_200_000;
 
     fn ran(transcripts: &[Transcript]) -> Outcome {
-        match cap_section(transcripts, Some(CAP_TOKENS)).simulation {
+        match section(transcripts, Some(CAP_TOKENS)).simulation {
             Simulation::Ran(outcome) => outcome,
             other => panic!("the simulation ran: {other:?}"),
         }
     }
 
     #[test]
-    fn when_no_cap_is_given_then_the_pickup_turns_are_measured_and_nothing_is_simulated() {
-        let section = cap_section(&[picked_up(Range::default())], None);
+    fn when_no_cap_is_given_then_the_restart_turns_are_measured_and_nothing_is_simulated() {
+        let section = section(&[restarted(Range::default())], None);
 
         assert_eq!(
             section,
             CapSection {
-                pickup: Some(Pickup {
+                restart_commands: restart_commands(),
+                restart_turns: Some(RestartTurns {
                     turns: 1,
                     median_nanodollars: 26_000_000,
                     median_context: 80_000,
@@ -1539,44 +1566,84 @@ mod given_a_context_cap {
     }
 
     #[test]
-    fn when_no_pickup_turn_opens_a_session_then_no_restart_is_priced() {
-        let section = cap_section(&[reading(&[100_000, 200_000])], Some(CAP_TOKENS));
+    fn when_a_session_opens_then_its_turn_counts_where_its_first_prompt_runs_a_named_command() {
+        let other = "<command-name>/other</command-name>";
+        let longer = "<command-name>/resume-work-later</command-name>";
+        let second = "<command-name>/team:resume-work</command-name>";
+        let rows: [(&[&str], Option<u64>); 9] = [
+            (&[RESTART_PROMPT], Some(1)),
+            (&[second], Some(1)),
+            (&[CLEAR_PROMPT, RESTART_PROMPT], Some(1)),
+            (&[CLEAR_PROMPT, "hello"], None),
+            (&[CLEAR_PROMPT, "hello", RESTART_PROMPT], None),
+            (&["hello", RESTART_PROMPT], None),
+            (&[other, RESTART_PROMPT], None),
+            (&[longer], None),
+            (&[CLEAR_PROMPT], None),
+        ];
+
+        for (prompts, expected) in rows {
+            let mut lines: Vec<String> = prompts
+                .iter()
+                .map(|text| prompt_line("2026-10-30T09:00:00Z", text))
+                .collect();
+            lines.push(reading_line("p1", "2026-10-30T09:00:01Z", 80_000));
+            let transcripts = [folded_lines(&lines, Range::default())];
+
+            let section = section(&transcripts, None);
+
+            let turns = section.restart_turns.map(|counted| counted.turns);
+            assert_eq!(turns, expected, "{prompts:?}");
+        }
+    }
+
+    #[test]
+    fn when_a_subagent_opens_on_a_named_command_then_its_turn_is_left_out() {
+        let subagent = Transcript {
+            thread: Thread::Subagent,
+            ..restarted(Range::default())
+        };
+
+        assert_eq!(section(&[subagent], None).restart_turns, None);
+    }
+
+    #[test]
+    fn when_no_restart_turn_opens_a_session_then_no_restart_is_priced() {
+        let section = section(&[reading(&[100_000, 200_000])], Some(CAP_TOKENS));
 
         assert_eq!(
             section.simulation,
-            Simulation::NoPickupTurn { cap: CAP_TOKENS }
+            Simulation::NoRestartTurn { cap: CAP_TOKENS }
         );
     }
 
     #[test]
-    fn when_the_pickup_session_began_before_the_range_then_its_turn_is_left_out() {
+    fn when_the_restarted_session_began_before_the_range_then_its_turn_is_left_out() {
         let since = Bounds {
             since: Some(Bound::Instant(instant("2026-10-30T09:00:02Z"))),
             until: None,
         };
 
-        let section = cap_section(&[picked_up(range(since))], None);
+        let section = section(&[restarted(range(since))], None);
 
-        assert_eq!(section.pickup, None);
+        assert_eq!(section.restart_turns, None);
     }
 
     #[test]
-    fn when_the_cap_is_at_or_below_the_context_a_pickup_turn_ends_at_then_no_restart_is_priced() {
-        let section = cap_section(&[picked_up(Range::default())], Some(80_000));
+    fn when_the_cap_is_at_or_below_the_context_a_restart_turn_ends_at_then_no_restart_is_priced() {
+        let section = section(&[restarted(Range::default())], Some(80_000));
 
         assert_eq!(
             section.simulation,
-            Simulation::CapAtOrBelowPickup { cap: 80_000 }
+            Simulation::CapAtOrBelowRestart { cap: 80_000 }
         );
     }
 
     #[test]
     fn when_a_call_would_pass_the_cap_then_the_session_restarts_and_later_calls_keep_the_growth_since()
      {
-        // The restart before the 200k call drops the 150k before it to the pickup's 80k,
-        // so the calls send 100k, 150k, 130k, and 180k.
         let transcripts = [
-            picked_up(Range::default()),
+            restarted(Range::default()),
             reading(&[100_000, 150_000, 200_000, 250_000]),
         ];
 
@@ -1587,8 +1654,8 @@ mod given_a_context_cap {
                 sessions: 2,
                 sessions_restarted: 1,
                 restarts: 1,
-                as_run: PICKED_UP_INPUT_SIDE_NANODOLLARS + 140_000_000,
-                simulated: PICKED_UP_INPUT_SIDE_NANODOLLARS + 112_000_000,
+                as_run: RESTARTED_INPUT_SIDE_NANODOLLARS + 140_000_000,
+                simulated: RESTARTED_INPUT_SIDE_NANODOLLARS + 112_000_000,
                 restart_cost: 26_000_000,
             }
         );
@@ -1596,8 +1663,7 @@ mod given_a_context_cap {
 
     #[test]
     fn when_a_restart_would_not_shrink_the_call_then_none_is_made() {
-        // The call before the 300k call sent less than a pickup turn leaves.
-        let outcome = ran(&[picked_up(Range::default()), reading(&[50_000, 300_000])]);
+        let outcome = ran(&[restarted(Range::default()), reading(&[50_000, 300_000])]);
 
         assert_eq!(outcome.restarts, 0);
         assert_eq!(outcome.simulated, outcome.as_run);
@@ -1624,29 +1690,27 @@ mod given_a_context_cap {
         ];
 
         let outcome = ran(&[
-            picked_up(Range::default()),
+            restarted(Range::default()),
             folded_lines(&lines, Range::default()),
         ]);
 
         assert_eq!(
             outcome.simulated,
-            PICKED_UP_INPUT_SIDE_NANODOLLARS + 50_000_000 + 1_040_000_000
+            RESTARTED_INPUT_SIDE_NANODOLLARS + 50_000_000 + 1_040_000_000
         );
     }
 
     #[test]
-    fn when_a_later_call_sends_less_than_the_drop_leaves_then_it_keeps_the_context_a_pickup_leaves()
-    {
-        // After the restart the 120k call loses 40k of the 70k drop, sending the 80k a
-        // pickup turn leaves.
+    fn when_a_later_call_sends_less_than_the_drop_leaves_then_it_keeps_the_context_a_restart_leaves()
+     {
         let outcome = ran(&[
-            picked_up(Range::default()),
+            restarted(Range::default()),
             reading(&[100_000, 150_000, 200_000, 120_000]),
         ]);
 
         assert_eq!(
             outcome.simulated,
-            PICKED_UP_INPUT_SIDE_NANODOLLARS + 92_000_000
+            RESTARTED_INPUT_SIDE_NANODOLLARS + 92_000_000
         );
     }
 
@@ -1664,21 +1728,21 @@ mod given_a_context_cap {
         ];
 
         let outcome = ran(&[
-            picked_up(Range::default()),
+            restarted(Range::default()),
             folded_lines(&lines, Range::default()),
         ]);
 
         assert_eq!(outcome.restarts, 1);
         assert_eq!(
             outcome.simulated,
-            PICKED_UP_INPUT_SIDE_NANODOLLARS + 126_000_000
+            RESTARTED_INPUT_SIDE_NANODOLLARS + 126_000_000
         );
     }
 
     #[test]
     fn when_rendered_then_the_text_ends_on_the_simulation_and_the_json_carries_it() {
         let transcripts = [
-            picked_up(Range::default()),
+            restarted(Range::default()),
             reading(&[100_000, 150_000, 200_000, 250_000]),
         ];
         let report = Report::of(Gathered {
@@ -1687,6 +1751,7 @@ mod given_a_context_cap {
             transcripts: &transcripts,
             unread: 0,
             cap: Some(CAP_TOKENS),
+            restart_commands: &restart_commands(),
         });
 
         let text = to_text(&report, &zone());
@@ -1695,8 +1760,8 @@ mod given_a_context_cap {
         assert!(
             text.ends_with(
                 "
-Context cap at 180,000 tokens: each main session restarts through a pickup before a call would pass it.
-  Pickup turns opening a main session: 1, a median of $0.03 each, ending at a median of 80,000 tokens.
+Context cap at 180,000 tokens: each main session restarts before a call would pass it.
+  Restart turns opening a main session: 1, a median of $0.03 each, ending at a median of 80,000 tokens.
   Restarts: 1, in 1 of 2 sessions, at $0.03.
 
 Main-thread input side under the cap
@@ -1709,6 +1774,58 @@ Main-thread input side under the cap
         );
         assert_eq!(value["cap"]["outcome"], json!("simulated"));
         assert_eq!(value["cap"]["simulated"]["saved_at_most_usd"], json!(0.002));
+        assert_eq!(value["cap"]["restart_turns"]["turns"], json!(1));
+        assert_eq!(
+            value["cap"]["restart_commands"],
+            json!(["/resume-work", "/team:resume-work"])
+        );
+    }
+
+    #[test]
+    fn when_rendered_with_no_command_named_then_the_section_says_so_and_prices_no_restart() {
+        let transcripts = [restarted(Range::default())];
+        let rows = [
+            (
+                None,
+                "Context cap: none given; `--cap <tokens>` simulates restarting each main session before a call would pass it.",
+                "no_cap_given",
+            ),
+            (
+                Some(CAP_TOKENS),
+                "Context cap at 180,000 tokens: nothing is simulated.",
+                "no_restart_command",
+            ),
+        ];
+
+        for (cap, heading, outcome) in rows {
+            let report = Report::of(Gathered {
+                range: Range::default(),
+                selection: &Selection::default(),
+                transcripts: &transcripts,
+                unread: 0,
+                cap,
+                restart_commands: &RestartCommands::default(),
+            });
+
+            let text = to_text(&report, &zone());
+            let value: serde_json::Value = serde_json::from_str(&to_json(&report)).unwrap();
+
+            let ending = format!(
+                "\n{heading}\n  `METER_RESTART_COMMANDS` names no restart command, so no restart is priced.\n"
+            );
+            assert!(text.ends_with(&ending), "{text}");
+            assert_eq!(
+                value["cap"],
+                json!({
+                    "thread": "main",
+                    "cap_tokens": cap,
+                    "outcome": outcome,
+                    "restart_commands": [],
+                    "restart_turns": null,
+                    "simulated": null,
+                })
+            );
+        }
     }
 }
 

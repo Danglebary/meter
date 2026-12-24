@@ -4,10 +4,13 @@
 
 #[cfg(test)]
 mod support {
+    use std::ffi::OsString;
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output, Stdio};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use meter::restart::RESTART_COMMANDS_VARIABLE;
 
     static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
 
@@ -17,6 +20,7 @@ mod support {
     pub fn run(arguments: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_meter"))
             .args(arguments)
+            .env_remove(RESTART_COMMANDS_VARIABLE)
             .output()
             .unwrap()
     }
@@ -24,6 +28,7 @@ mod support {
     /// A scratch home directory, removed when the case ends.
     pub struct Scratch {
         pub root: PathBuf,
+        pub restart_commands: Option<OsString>,
     }
 
     impl Scratch {
@@ -32,7 +37,20 @@ mod support {
             let root =
                 std::env::temp_dir().join(format!("meter-cli-{}-{index}", std::process::id()));
             std::fs::create_dir_all(root.join("work")).unwrap();
-            Self { root }
+            Self {
+                root,
+                restart_commands: None,
+            }
+        }
+
+        fn meter(&self) -> Command {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_meter"));
+            command.env("HOME", &self.root);
+            match &self.restart_commands {
+                Some(commands) => command.env(RESTART_COMMANDS_VARIABLE, commands),
+                None => command.env_remove(RESTART_COMMANDS_VARIABLE),
+            };
+            command
         }
 
         pub fn work(&self) -> PathBuf {
@@ -46,9 +64,9 @@ mod support {
         /// Runs `meter statusline` with `input` on stdin, the scratch root as its home, and
         /// the scratch state directory as its `XDG_STATE_HOME`.
         pub fn statusline(&self, input: &str) -> Output {
-            let mut child = Command::new(env!("CARGO_BIN_EXE_meter"))
+            let mut child = self
+                .meter()
                 .arg("statusline")
-                .env("HOME", &self.root)
                 .env("XDG_STATE_HOME", self.state())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -81,10 +99,9 @@ mod support {
 
         /// Runs `meter report` with `arguments`, the scratch root as its home, in UTC.
         pub fn report(&self, arguments: &[&str]) -> Output {
-            Command::new(env!("CARGO_BIN_EXE_meter"))
+            self.meter()
                 .arg("report")
                 .args(arguments)
-                .env("HOME", &self.root)
                 .env("TZ", "UTC")
                 .output()
                 .unwrap()
@@ -209,6 +226,19 @@ mod given_version {
     }
 }
 
+mod given_the_help_flag {
+    use super::support::run;
+    use meter::restart::RESTART_COMMANDS_VARIABLE;
+
+    #[test]
+    fn when_run_then_the_help_documents_the_restart_commands_variable() {
+        let output = run(&["--help"]);
+
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(help.contains(RESTART_COMMANDS_VARIABLE), "{help}");
+    }
+}
+
 mod given_an_unknown_argument {
     use super::support::run;
 
@@ -229,6 +259,8 @@ mod given_an_unknown_argument {
 
 mod given_statusline_input {
     use super::support::{Scratch, input, plain};
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
 
     #[test]
     fn when_run_outside_a_checkout_then_it_prints_the_lines_with_home_as_a_tilde() {
@@ -259,14 +291,55 @@ mod given_statusline_input {
     }
 
     #[test]
-    fn when_the_project_holds_histra_then_the_cold_hint_adds_the_pickup() {
-        let scratch = Scratch::new();
-        std::fs::create_dir(scratch.work().join(".histra")).unwrap();
+    fn when_restart_commands_are_named_then_the_cold_hint_adds_the_first() {
+        let mut scratch = Scratch::new();
+        scratch.restart_commands = Some("/resume-work /team:resume-work".into());
         let output = scratch.statusline(&input(&scratch.work(), None));
 
         assert_eq!(
             plain(&output.stdout).lines().nth(1),
-            Some("opus xhigh | 143k · cold · /clear → /histra:pickup")
+            Some("opus xhigh | 143k · cold · /clear → /resume-work")
+        );
+    }
+
+    #[test]
+    fn when_a_restart_command_is_no_slash_command_then_it_is_named_and_the_next_is_the_hint() {
+        let mut scratch = Scratch::new();
+        scratch.restart_commands = Some("resume-work / /team:resume-work".into());
+        let output = scratch.statusline(&input(&scratch.work(), None));
+
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(meter::exit_code::SUCCESS))
+        );
+        assert_eq!(
+            plain(&output.stdout).lines().nth(1),
+            Some("opus xhigh | 143k · cold · /clear → /team:resume-work")
+        );
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            "meter: `resume-work` in METER_RESTART_COMMANDS is no slash command and is left out\n\
+             meter: `/` in METER_RESTART_COMMANDS is no slash command and is left out\n"
+        );
+    }
+
+    #[test]
+    fn when_the_restart_commands_are_not_unicode_then_the_fault_is_named_and_the_hint_is_clear() {
+        let mut scratch = Scratch::new();
+        scratch.restart_commands = Some(OsString::from_vec(b"/resume-\xff".to_vec()));
+        let output = scratch.statusline(&input(&scratch.work(), None));
+
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(meter::exit_code::SUCCESS))
+        );
+        assert_eq!(
+            plain(&output.stdout).lines().nth(1),
+            Some("opus xhigh | 143k · cold · /clear")
+        );
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            "meter: METER_RESTART_COMMANDS is not Unicode, so it names no command\n"
         );
     }
 
@@ -456,16 +529,15 @@ mod given_a_context_cap {
             .to_string()
     }
 
-    /// A scratch home holding a session opening on a pickup turn that ends at 80k tokens,
-    /// and a session growing past 180k.
     fn capped_store() -> Scratch {
-        let scratch = Scratch::new();
+        let mut scratch = Scratch::new();
+        scratch.restart_commands = Some("/resume-work".into());
         scratch.transcript(
             "-home-p/s1.jsonl",
             &[
                 prompt(
                     "2026-10-30T09:00:00Z",
-                    "<command-message>histra:pickup</command-message>\n<command-name>/histra:pickup</command-name>",
+                    "<command-message>resume-work</command-message>\n<command-name>/resume-work</command-name>",
                 ),
                 reading("p1", "2026-10-30T09:00:01Z", 80_000),
                 prompt("2026-10-30T09:01:00Z", "go on"),
@@ -483,7 +555,7 @@ mod given_a_context_cap {
     }
 
     #[test]
-    fn when_a_cap_is_given_then_a_session_passing_it_restarts_through_a_pickup() {
+    fn when_a_cap_is_given_then_a_session_passing_it_restarts() {
         let scratch = capped_store();
 
         let output = scratch.report(&["--cap", "180000", "--format", "json"]);
@@ -491,6 +563,48 @@ mod given_a_context_cap {
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["cap"]["outcome"], "simulated");
         assert_eq!(report["cap"]["simulated"]["restarts"], 1);
+    }
+
+    #[test]
+    fn when_a_restart_command_is_no_slash_command_then_it_is_named_and_the_others_count() {
+        let mut scratch = capped_store();
+        scratch.restart_commands = Some("resume-work /resume-work".into());
+
+        let output = scratch.report(&["--format", "json"]);
+
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(meter::exit_code::SUCCESS))
+        );
+        assert_eq!(
+            report["cap"]["restart_commands"],
+            serde_json::json!(["/resume-work"])
+        );
+        assert_eq!(report["cap"]["restart_turns"]["turns"], 1);
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            "meter: `resume-work` in METER_RESTART_COMMANDS is no slash command and is left out\n"
+        );
+    }
+
+    #[test]
+    fn when_restart_commands_are_unset_or_blank_then_no_restart_turn_is_counted() {
+        let mut scratch = capped_store();
+        for value in [None, Some(""), Some(" \t\n")] {
+            scratch.restart_commands = value.map(Into::into);
+
+            let output = scratch.report(&["--cap", "180000", "--format", "json"]);
+
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["cap"]["outcome"], "no_restart_command", "{value:?}");
+            assert_eq!(
+                report["cap"]["restart_turns"],
+                serde_json::Value::Null,
+                "{value:?}"
+            );
+            assert_eq!(String::from_utf8(output.stderr).unwrap(), "", "{value:?}");
+        }
     }
 
     #[test]

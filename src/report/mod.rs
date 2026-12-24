@@ -19,7 +19,7 @@ mod subagents;
 mod tally;
 mod transcript;
 
-pub use cap::{CapSection, Difference, Outcome, Pickup, Simulation, cap_section};
+pub use cap::{CapInput, CapSection, Difference, Outcome, RestartTurns, Simulation, cap_section};
 pub use carry::{
     CHARACTERS_PER_TOKEN, Carriage, Carried, Carry, FillSection, OutputCarry, Placed, carriage,
     fill_section,
@@ -41,9 +41,10 @@ pub use render::{to_json, to_text};
 pub use sessions::{SessionSection, Spread, session_section, spread};
 pub use subagents::{Agents, SubagentSection, agent_type, subagent_section};
 pub use transcript::{
-    Call, Fold, Line, Prior, Record, SYNTHETIC_MODEL, Transcript, Turn, Usage, read_line,
+    Call, Fold, Line, Opening, Prior, Record, SYNTHETIC_MODEL, Transcript, Turn, Usage, read_line,
 };
 
+use crate::restart::RestartCommands;
 use jiff::Timestamp;
 use tally::plus;
 
@@ -75,6 +76,7 @@ impl Report {
             transcripts,
             unread,
             cap,
+            restart_commands,
         } = gathered;
         Self {
             range,
@@ -86,16 +88,15 @@ impl Report {
             rebuilds: rebuild_section(transcripts),
             subagents: subagent_section(transcripts),
             fill: fill_section(transcripts),
-            cap: cap_section(transcripts, cap),
+            cap: cap_section(CapInput {
+                transcripts,
+                cap,
+                restart_commands,
+            }),
         }
     }
 }
 
-/// What the shell gathered for a report.
-///
-/// The range and selection it read under, the transcripts it read, how many selected
-/// transcripts it could not read, and the cap the context-cap simulation runs at, where one
-/// was given.
 #[derive(Debug, Clone, Copy)]
 pub struct Gathered<'a> {
     pub range: Range,
@@ -103,6 +104,7 @@ pub struct Gathered<'a> {
     pub transcripts: &'a [Transcript],
     pub unread: u64,
     pub cap: Option<u64>,
+    pub restart_commands: &'a RestartCommands,
 }
 
 /// How many sessions, subagents, and calls a report measured, what it left out, and when

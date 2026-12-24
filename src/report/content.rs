@@ -8,10 +8,8 @@ use serde_json::Value;
 
 /// The characters an image block counts as.
 pub const IMAGE_CHARACTERS: u64 = 6_000;
-const PICKUP_COMMAND_MARKS: [&str; 2] = [
-    "<command-name>/histra:pickup</command-name>",
-    "<command-name>/pirr:pickup</command-name>",
-];
+const COMMAND_NAME_OPENING: &str = "<command-name>";
+const COMMAND_NAME_CLOSING: &str = "</command-name>";
 /// The tag Claude Code wraps a shell command the user ran with `!` in.
 const SHELL_INPUT_TAG: &str = "bash-input";
 const BASH_TOOL: &str = "Bash";
@@ -58,11 +56,9 @@ impl TextClass {
     }
 }
 
-/// The turn a user record opens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Prompt {
-    Pickup,
-    /// Any other prompt: text the user typed, or another slash command.
+    SlashCommand(String),
     Other,
 }
 
@@ -118,9 +114,8 @@ pub fn prompt(blocks: &[UserBlock]) -> Option<Prompt> {
         };
         match text_class(class) {
             TextClass::SlashCommand => {
-                let runs_pickup = PICKUP_COMMAND_MARKS.iter().any(|mark| text.contains(mark));
-                if runs_pickup {
-                    return Some(Prompt::Pickup);
+                if let Some(command) = command_name(text) {
+                    return Some(Prompt::SlashCommand(command.to_owned()));
                 }
                 made = Some(Prompt::Other);
             }
@@ -130,6 +125,12 @@ pub fn prompt(blocks: &[UserBlock]) -> Option<Prompt> {
         }
     }
     made
+}
+
+fn command_name(text: &str) -> Option<&str> {
+    let (_, opened) = text.split_once(COMMAND_NAME_OPENING)?;
+    let (name, _) = opened.split_once(COMMAND_NAME_CLOSING)?;
+    Some(name)
 }
 
 /// How a report counts text the shared parser classes: typed text, and a shell command the

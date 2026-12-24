@@ -2,6 +2,7 @@
 
 use crate::cli::{Flag, UsageFault};
 use crate::report::RangeFault;
+use crate::restart::RESTART_COMMANDS_VARIABLE;
 use std::io;
 use std::path::Path;
 
@@ -24,6 +25,12 @@ Report flags, each narrowing what is measured; with none, every transcript is:
   --format <text|json>       The form printed; text when absent.
 
 A timestamp carries its offset: 2026-10-30T22:35:23Z or 2026-10-30T15:35:23-07:00.
+
+Environment:
+  METER_RESTART_COMMANDS     The slash commands that take work back up after a /clear, such as
+                             /resume-work, separated by whitespace. The status line's cold hint
+                             shows the first, and the report prices a restart from the sessions
+                             opening on any of them.
 ";
 
 /// The line a usage fault prints on stderr, ending in a newline.
@@ -145,6 +152,16 @@ pub fn meta_unread(transcript: &Path, kind: io::ErrorKind) -> String {
 #[must_use]
 pub fn unreadable_input(detail: &str) -> String {
     format!("meter: the status line's input is not JSON: {detail}\n")
+}
+
+#[must_use]
+pub fn restart_command_refused(word: &str) -> String {
+    format!("meter: `{word}` in {RESTART_COMMANDS_VARIABLE} is no slash command and is left out\n")
+}
+
+#[must_use]
+pub fn restart_commands_not_unicode() -> String {
+    format!("meter: {RESTART_COMMANDS_VARIABLE} is not Unicode, so it names no command\n")
 }
 
 /// The line printed on stderr where the day's spend snapshot could not be read.
