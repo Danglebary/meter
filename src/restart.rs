@@ -1,6 +1,7 @@
 pub const RESTART_COMMANDS_VARIABLE: &str = "METER_RESTART_COMMANDS";
 
 const SLASH: char = '/';
+const NAME_ENDS: [char; 2] = [SLASH, ','];
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RestartCommands {
@@ -46,8 +47,10 @@ impl RestartCommands {
 }
 
 fn is_slash_command(word: &str) -> bool {
-    word.strip_prefix(SLASH)
-        .is_some_and(|name| !name.is_empty())
+    let Some(name) = word.strip_prefix(SLASH) else {
+        return false;
+    };
+    !name.is_empty() && !name.contains(NAME_ENDS)
 }
 
 #[cfg(test)]
@@ -59,13 +62,15 @@ mod tests {
 
         #[test]
         fn when_read_then_its_slash_commands_are_named_in_order_and_other_words_refused() {
-            let rows: [(&str, &[&str], &[&str]); 6] = [
+            let rows: [(&str, &[&str], &[&str]); 8] = [
                 ("", &[], &[]),
                 (" \t\n", &[], &[]),
                 ("/resume-work", &["/resume-work"], &[]),
                 (" /b \n\t/a ", &["/b", "/a"], &[]),
                 ("resume-work /a", &["/a"], &["resume-work"]),
                 ("/ /a a/b", &["/a"], &["/", "a/b"]),
+                ("/a,/b", &[], &["/a,/b"]),
+                ("/a, /b", &["/b"], &["/a,"]),
             ];
 
             for (text, named, refused) in rows {

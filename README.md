@@ -18,7 +18,7 @@ A restart turn is one that takes work back up after a `/clear`, and it opens on 
 "env": { "METER_RESTART_COMMANDS": "/resume-work" }
 ```
 
-The status line shows the first as its hint once the prompt cache is cold, `/clear → /resume-work`, and the report counts the main sessions opening on any of them, directly or after a `/clear`. A word that is no slash command is named on stderr and left out. With no command named, the hint is `/clear` and the report prices no restart.
+The status line shows the first as its hint once the prompt cache is cold, `/clear → /resume-work`, and the report counts the main sessions opening on any of them, directly or after a `/clear`. A word that is no slash command is named on stderr and left out. With no command named, the hint is `/clear` and the report prices no restart. The `env` block reaches only what Claude Code starts, so a report run from a terminal of your own takes the variable from that shell.
 
 ## Development
 

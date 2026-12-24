@@ -1386,6 +1386,11 @@ fn reading_line(id: &'static str, at: &'static str, cache_read: u64) -> String {
     })
 }
 
+fn harness_line(at: &str, text: &str) -> String {
+    json!({ "type": "user", "sessionId": SESSION, "timestamp": at, "isMeta": true, "message": { "content": text } })
+        .to_string()
+}
+
 /// A compaction boundary at `at`.
 fn compaction_line(at: &str) -> String {
     json!({ "type": "system", "subtype": "compact_boundary", "sessionId": SESSION, "timestamp": at })
@@ -1456,6 +1461,10 @@ mod given_a_user_records_prompt {
                 Some(Prompt::SlashCommand("/x".to_owned())),
             ),
             (text("<command-name>/unended"), Some(Prompt::Other)),
+            (
+                text("<command-name>/x</command-name>\n<command-args>now</command-args>"),
+                Some(Prompt::SlashCommand("/x".to_owned())),
+            ),
             (text("please continue"), Some(Prompt::Other)),
             (text("<bash-input>ls</bash-input>"), Some(Prompt::Other)),
             (text("<system-reminder>x</system-reminder>"), None),
@@ -1517,6 +1526,28 @@ mod given_a_transcripts_prompts {
         let lines = [
             prompt_line("2026-10-30T08:59:00Z", CLEAR_PROMPT),
             prompt_line("2026-10-30T09:00:00Z", RESTART_PROMPT),
+            reading_line("p1", "2026-10-30T09:00:01Z", 80_000),
+            prompt_line("2026-10-30T09:01:00Z", "go on"),
+        ];
+
+        assert_eq!(
+            folded_lines(&lines, Range::default()).opening,
+            Some(Opening {
+                prompt: Prompt::SlashCommand("/resume-work".to_owned()),
+                turn: Turn {
+                    start: instant("2026-10-30T09:00:00Z"),
+                    end: Some(instant("2026-10-30T09:01:00Z")),
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn when_the_harness_writes_text_around_a_command_then_the_text_opens_and_ends_no_turn() {
+        let lines = [
+            harness_line("2026-10-30T08:59:00Z", "Another session sent a message."),
+            prompt_line("2026-10-30T09:00:00Z", RESTART_PROMPT),
+            harness_line("2026-10-30T09:00:00Z", "Read the notes and resume."),
             reading_line("p1", "2026-10-30T09:00:01Z", 80_000),
             prompt_line("2026-10-30T09:01:00Z", "go on"),
         ];
@@ -1826,6 +1857,24 @@ Main-thread input side under the cap
                 })
             );
         }
+    }
+
+    #[test]
+    fn when_rendered_with_no_session_opening_on_a_named_command_then_the_text_says_none_did() {
+        let transcripts = [reading(&[100_000])];
+        let report = Report::of(Gathered {
+            range: Range::default(),
+            selection: &Selection::default(),
+            transcripts: &transcripts,
+            unread: 0,
+            cap: Some(CAP_TOKENS),
+            restart_commands: &restart_commands(),
+        });
+
+        let text = to_text(&report, &zone());
+
+        let ending = "\nContext cap at 180,000 tokens: no restart is priced without a restart turn.\n  No restart turn opens a main session in the range.\n";
+        assert!(text.ends_with(ending), "{text}");
     }
 }
 

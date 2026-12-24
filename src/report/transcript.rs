@@ -144,10 +144,12 @@ const fn usage_of(usage: record::Usage) -> Usage {
     }
 }
 
-/// A user record's items and the turn it opens, placed at its time; a record adding
-/// nothing is no record the report reads.
 fn user_line(user: User) -> Line {
-    let opened = prompt(&user.blocks);
+    let opened = if user.is_meta {
+        None
+    } else {
+        prompt(&user.blocks)
+    };
     let timestamp = user.envelope.timestamp;
     let items = user_items(user.blocks);
     if items.is_empty() {
