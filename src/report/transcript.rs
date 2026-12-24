@@ -206,7 +206,6 @@ pub struct Transcript {
     pub agent_type: Option<String>,
     /// What the transcript's context carried, and what its re-reads cost.
     pub carriage: Carriage,
-    /// The turn the transcript's first prompt opens, where that prompt runs `/pirr:pickup`.
     pub pickup_turn: Option<Turn>,
     /// When each compaction boundary the transcript records fell, earliest first.
     pub compactions: Vec<Timestamp>,

@@ -1362,7 +1362,7 @@ mod given_items_carried_in_a_context {
 }
 
 const PICKUP_PROMPT: &str =
-    "<command-message>pirr:pickup</command-message>\n<command-name>/pirr:pickup</command-name>";
+    "<command-message>histra:pickup</command-message>\n<command-name>/histra:pickup</command-name>";
 
 /// A user record at `at` whose content is the text `text`.
 fn prompt_line(at: &str, text: &str) -> String {
@@ -1431,6 +1431,12 @@ mod given_a_user_records_prompt {
         });
         let rows = [
             (text(PICKUP_PROMPT), Some(Prompt::Pickup)),
+            (
+                text(
+                    "<command-message>pirr:pickup</command-message>\n<command-name>/pirr:pickup</command-name>",
+                ),
+                Some(Prompt::Pickup),
+            ),
             (
                 text("<command-message>x</command-message><command-name>/x</command-name>"),
                 Some(Prompt::Other),
