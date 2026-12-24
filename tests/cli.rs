@@ -259,14 +259,14 @@ mod given_statusline_input {
     }
 
     #[test]
-    fn when_the_project_holds_pirr_then_the_cold_hint_adds_the_pickup() {
+    fn when_the_project_holds_histra_then_the_cold_hint_adds_the_pickup() {
         let scratch = Scratch::new();
-        std::fs::create_dir(scratch.work().join(".pirr")).unwrap();
+        std::fs::create_dir(scratch.work().join(".histra")).unwrap();
         let output = scratch.statusline(&input(&scratch.work(), None));
 
         assert_eq!(
             plain(&output.stdout).lines().nth(1),
-            Some("opus xhigh | 143k · cold · /clear → /pirr:pickup")
+            Some("opus xhigh | 143k · cold · /clear → /histra:pickup")
         );
     }
 
@@ -465,7 +465,7 @@ mod given_a_context_cap {
             &[
                 prompt(
                     "2026-10-30T09:00:00Z",
-                    "<command-message>pirr:pickup</command-message>\n<command-name>/pirr:pickup</command-name>",
+                    "<command-message>histra:pickup</command-message>\n<command-name>/histra:pickup</command-name>",
                 ),
                 reading("p1", "2026-10-30T09:00:01Z", 80_000),
                 prompt("2026-10-30T09:01:00Z", "go on"),

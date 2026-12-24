@@ -72,15 +72,15 @@ fn run_statusline() -> u8 {
     let now = Zoned::now();
     let home = std::env::var("HOME").ok();
     let git = input.current_dir.value().and_then(|dir| read_git(dir));
-    let pirr_checkout = input
+    let histra_checkout = input
         .project_dir
         .value()
-        .is_some_and(|dir| Path::new(dir).join(".pirr").is_dir());
+        .is_some_and(|dir| Path::new(dir).join(".histra").is_dir());
     let facts = Facts {
         now: &now,
         home: home.as_deref(),
         git: git.as_ref(),
-        pirr_checkout,
+        histra_checkout,
         day_start_usd: day_start_usd(&input, &now),
     };
     let lines = render(&input, &facts);

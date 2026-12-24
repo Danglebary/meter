@@ -8,7 +8,10 @@ use serde_json::Value;
 
 /// The characters an image block counts as.
 pub const IMAGE_CHARACTERS: u64 = 6_000;
-const PICKUP_COMMAND_MARK: &str = "<command-name>/pirr:pickup</command-name>";
+const PICKUP_COMMAND_MARKS: [&str; 2] = [
+    "<command-name>/histra:pickup</command-name>",
+    "<command-name>/pirr:pickup</command-name>",
+];
 /// The tag Claude Code wraps a shell command the user ran with `!` in.
 const SHELL_INPUT_TAG: &str = "bash-input";
 const BASH_TOOL: &str = "Bash";
@@ -58,7 +61,6 @@ impl TextClass {
 /// The turn a user record opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prompt {
-    /// A prompt running `/pirr:pickup`.
     Pickup,
     /// Any other prompt: text the user typed, or another slash command.
     Other,
@@ -107,8 +109,6 @@ pub fn attachment_item(attachment: &Attachment) -> Item {
     }
 }
 
-/// The prompt a user record's blocks make, where they make one: text the user typed or a
-/// slash command opens a turn, and harness text and skill bodies open none.
 #[must_use]
 pub fn prompt(blocks: &[UserBlock]) -> Option<Prompt> {
     let mut made = None;
@@ -118,7 +118,8 @@ pub fn prompt(blocks: &[UserBlock]) -> Option<Prompt> {
         };
         match text_class(class) {
             TextClass::SlashCommand => {
-                if text.contains(PICKUP_COMMAND_MARK) {
+                let runs_pickup = PICKUP_COMMAND_MARKS.iter().any(|mark| text.contains(mark));
+                if runs_pickup {
                     return Some(Prompt::Pickup);
                 }
                 made = Some(Prompt::Other);

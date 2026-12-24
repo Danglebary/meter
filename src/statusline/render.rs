@@ -28,8 +28,7 @@ pub struct Facts<'a> {
     pub now: &'a Zoned,
     pub home: Option<&'a str>,
     pub git: Option<&'a GitState>,
-    /// Whether the session's project holds a `.pirr/` directory.
-    pub pirr_checkout: bool,
+    pub histra_checkout: bool,
     /// The spend limit's spend at the day's first reading, where it is known.
     pub day_start_usd: Option<f64>,
 }
@@ -167,8 +166,8 @@ fn cache_state(line: &mut Line, input: &Input, facts: &Facts) {
         }
     } else {
         line.push_after(" · ", "cold", Color::Red);
-        let hint = if facts.pirr_checkout {
-            "/clear → /pirr:pickup"
+        let hint = if facts.histra_checkout {
+            "/clear → /histra:pickup"
         } else {
             "/clear"
         };

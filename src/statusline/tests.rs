@@ -73,7 +73,7 @@ fn clean_branch() -> GitState {
 struct Run {
     input: Value,
     git: Option<GitState>,
-    pirr_checkout: bool,
+    histra_checkout: bool,
     day_start_usd: Option<f64>,
 }
 
@@ -82,7 +82,7 @@ impl Run {
         Self {
             input,
             git: Some(clean_branch()),
-            pirr_checkout: false,
+            histra_checkout: false,
             day_start_usd: None,
         }
     }
@@ -93,7 +93,7 @@ impl Run {
             now: &now,
             home: Some("/home/admin"),
             git: self.git.as_ref(),
-            pirr_checkout: self.pirr_checkout,
+            histra_checkout: self.histra_checkout,
             day_start_usd: self.day_start_usd,
         };
         render(&Input::read(&self.input), &facts)
@@ -186,13 +186,13 @@ mod given_the_cache_state {
     }
 
     #[test]
-    fn when_the_cache_is_cold_in_a_pirr_checkout_then_the_hint_adds_the_pickup() {
+    fn when_the_cache_is_cold_in_a_histra_checkout_then_the_hint_adds_the_pickup() {
         let mut run = Run::of(with(&[("/prompt_cache/warm", Some(json!(false)))]));
-        run.pirr_checkout = true;
+        run.histra_checkout = true;
 
         assert_eq!(
             run.texts()[1],
-            "opus xhigh | 143k · cold · /clear → /pirr:pickup"
+            "opus xhigh | 143k · cold · /clear → /histra:pickup"
         );
     }
 
