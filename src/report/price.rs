@@ -1,21 +1,8 @@
-//! List prices, and what a call costs at them.
-//!
-//! The table holds the rates of the pricing page,
-//! <https://platform.claude.com/docs/en/about-claude/pricing> — checked 2026-10-30, with
-//! cache writes at 1.25x input for the 5-minute TTL and 2x for the 1-hour TTL. A rate the
-//! page has changed keeps the rate before it beside the day the change took effect, which
-//! the API release notes give,
-//! <https://platform.claude.com/docs/en/release-notes/overview> — checked 2026-10-30. The
-//! notes date a change by its day alone, so a change takes effect from the start of that
-//! day in UTC. A price is held in nanodollars per token, a thousand times the dollars per
-//! million tokens the table lists, so every price is a whole number.
-
 use super::transcript::{Call, Usage};
 use jiff::civil::Date;
 use jiff::tz::Offset;
 
-/// The date the price table was last checked against the pricing page.
-pub const PRICES_AS_OF: &str = "2026-10-30";
+pub const PRICES_AS_OF: &str = "2026-12-24";
 /// The day Claude Sonnet 5.5's cache reads fell from 0.1x input to 0.05x.
 const SONNET_5_5_CACHE_READ_CUT: Date = Date::constant(2026, 10, 7);
 /// The context Claude Haiku 5.5 prices at its lower rates; a longer one takes the higher.
@@ -46,12 +33,10 @@ struct Rates {
     cache_read: u64,
 }
 
-/// The prices standing for `call`'s model on its day in UTC, for a call sending the context
-/// `usage` reports, where the table holds the model.
 fn rates(call: &Call, usage: &Usage) -> Option<Rates> {
     let context = usage.context();
     let rates = match call.model.as_bytes() {
-        b"claude-opus-5-5" => Rates {
+        b"claude-opus-5-5" | b"claude-opus-5-6" => Rates {
             input: 4_000,
             output: 20_000,
             cache_read: 200,
@@ -60,6 +45,11 @@ fn rates(call: &Call, usage: &Usage) -> Option<Rates> {
             input: 10_000,
             output: 50_000,
             cache_read: 250,
+        },
+        b"claude-fable-5-2" => Rates {
+            input: 8_000,
+            output: 40_000,
+            cache_read: 200,
         },
         b"claude-sonnet-5-5" => {
             let day = Offset::UTC.to_datetime(call.timestamp).date();
@@ -77,6 +67,11 @@ fn rates(call: &Call, usage: &Usage) -> Option<Rates> {
                 }
             }
         }
+        b"claude-sonnet-5-6" => Rates {
+            input: 2_000,
+            output: 10_000,
+            cache_read: 100,
+        },
         b"claude-haiku-5-5" => {
             if context <= HAIKU_5_5_LOWER_RATE_CONTEXT_MAX {
                 Rates {

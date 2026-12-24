@@ -424,6 +424,35 @@ mod given_a_price_table {
     }
 
     #[test]
+    fn when_a_token_of_each_kind_is_priced_then_each_model_takes_its_listed_rates() {
+        let usage = Usage {
+            input: 1,
+            cache_read: 1,
+            output: 1,
+            ..Usage::default()
+        };
+        let cases = [
+            ("claude-fable-5-2", (8_000, 200, 40_000)),
+            ("claude-fable-5-1", (10_000, 250, 50_000)),
+            ("claude-opus-5-6", (4_000, 200, 20_000)),
+            ("claude-opus-5-5", (4_000, 200, 20_000)),
+            ("claude-opus-5", (5_000, 500, 25_000)),
+            ("claude-sonnet-5-6", (2_000, 100, 10_000)),
+            ("claude-sonnet-5-5", (2_000, 100, 10_000)),
+            ("claude-haiku-5-5", (100, 10, 500)),
+            ("claude-haiku-4-5-20251001", (1_000, 100, 5_000)),
+        ];
+
+        for (model, listed) in cases {
+            let sent = call(model, usage);
+            let priced = cost(&sent, &sent.usage);
+            let rates = priced.map(|cost| (cost.input, cost.cache_read, cost.output));
+
+            assert_eq!(rates, Some(listed), "a call to {model}");
+        }
+    }
+
+    #[test]
     fn when_haiku_5_5_sends_more_than_its_lower_rate_context_then_it_takes_the_higher_rates() {
         let short = Usage {
             input: 100_000,
@@ -605,7 +634,7 @@ mod given_a_report_to_render {
 Measured 1 session and 1 subagent: 4 calls, 2026-10-30 03:00 to 2026-10-30 03:05.
 Left out: 1 synthetic record.
 
-Cost at list price, as of 2026-10-30: $1.37
+Cost at list price, as of 2026-12-24: $1.37
 
 By bucket
   cache write   $1.21   88.6%
