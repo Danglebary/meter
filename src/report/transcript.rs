@@ -19,6 +19,9 @@ use super::range::{Range, Thread};
 /// of an expired login, which reach no model and carry no tokens.
 pub const SYNTHETIC_MODEL: &str = "<synthetic>";
 
+const CLEAR_COMMAND: &str = "/clear";
+const PROMPTS_KEPT_MAX: usize = 3;
+
 /// The tokens one call reports.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Usage {
@@ -141,10 +144,12 @@ const fn usage_of(usage: record::Usage) -> Usage {
     }
 }
 
-/// A user record's items and the turn it opens, placed at its time; a record adding
-/// nothing is no record the report reads.
 fn user_line(user: User) -> Line {
-    let opened = prompt(&user.blocks);
+    let opened = if user.is_meta {
+        None
+    } else {
+        prompt(&user.blocks)
+    };
     let timestamp = user.envelope.timestamp;
     let items = user_items(user.blocks);
     if items.is_empty() {
@@ -206,7 +211,7 @@ pub struct Transcript {
     pub agent_type: Option<String>,
     /// What the transcript's context carried, and what its re-reads cost.
     pub carriage: Carriage,
-    pub pickup_turn: Option<Turn>,
+    pub opening: Option<Opening>,
     /// When each compaction boundary the transcript records fell, earliest first.
     pub compactions: Vec<Timestamp>,
 }
@@ -218,6 +223,12 @@ pub struct Turn {
     pub end: Option<Timestamp>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opening {
+    pub prompt: Prompt,
+    pub turn: Turn,
+}
+
 impl Turn {
     /// Whether a call beginning at `timestamp` falls in the turn.
     #[must_use]
@@ -226,6 +237,19 @@ impl Turn {
         let unended = self.end.is_none_or(|end| timestamp < end);
         if started { unended } else { false }
     }
+}
+
+fn opening(prompts: &[(Timestamp, Prompt)]) -> Option<Opening> {
+    let after_clear = match prompts {
+        [(_, Prompt::SlashCommand(command)), rest @ ..] if command == CLEAR_COMMAND => rest,
+        _ => prompts,
+    };
+    let (start, prompt) = after_clear.first()?;
+    let end = after_clear.get(1).map(|(next, _)| *next);
+    Some(Opening {
+        prompt: prompt.clone(),
+        turn: Turn { start: *start, end },
+    })
 }
 
 /// A call outside the calls measured, kept for when it began and which model it named.
@@ -247,9 +271,7 @@ pub struct Fold {
     /// The tool calls awaiting their results.
     pairing: Pairing,
     placed: Vec<Placed>,
-    /// The transcript's first prompt, and when its second began.
-    first_prompt: Option<(Timestamp, Prompt)>,
-    second_prompt: Option<Timestamp>,
+    prompts: Vec<(Timestamp, Prompt)>,
     compactions: Vec<Timestamp>,
 }
 
@@ -264,8 +286,7 @@ impl Fold {
             before_range: None,
             pairing: Pairing::new(),
             placed: Vec::new(),
-            first_prompt: None,
-            second_prompt: None,
+            prompts: Vec::new(),
             compactions: Vec::new(),
         }
     }
@@ -319,13 +340,9 @@ impl Fold {
         }
     }
 
-    /// Keeps the first prompt, and when the second began; later prompts open no turn the
-    /// report reads.
-    const fn take_prompt(&mut self, timestamp: Timestamp, prompt: Prompt) {
-        if self.first_prompt.is_none() {
-            self.first_prompt = Some((timestamp, prompt));
-        } else if self.second_prompt.is_none() {
-            self.second_prompt = Some(timestamp);
+    fn take_prompt(&mut self, timestamp: Timestamp, prompt: Prompt) {
+        if self.prompts.len() < PROMPTS_KEPT_MAX {
+            self.prompts.push((timestamp, prompt));
         }
     }
 
@@ -408,13 +425,7 @@ impl Fold {
             "the partition keeps every call"
         );
         calls.sort_by_key(|call| call.timestamp);
-        let pickup_turn = match self.first_prompt {
-            Some((start, Prompt::Pickup)) => Some(Turn {
-                start,
-                end: self.second_prompt,
-            }),
-            Some((_, Prompt::Other)) | None => None,
-        };
+        let opening = opening(&self.prompts);
         let mut compactions = self.compactions;
         compactions.sort_unstable();
         let Ok(synthetic) = u64::try_from(synthetic.len()) else {
@@ -429,7 +440,7 @@ impl Fold {
             before_range: self.before_range,
             agent_type: None,
             carriage,
-            pickup_turn,
+            opening,
             compactions,
         }
     }

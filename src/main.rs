@@ -2,6 +2,7 @@
 //! spend snapshot, prints what the core renders from them, and ends with the exit code the
 //! core names.
 
+use std::env::VarError;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, ExitCode, ExitStatus, Stdio};
@@ -18,6 +19,7 @@ use meter::report::{
     Fold, Gathered, Line, Location, Range, Report, Selection, TRANSCRIPTS_MAX, Thread, Transcript,
     agent_type, read_line, to_json, to_text,
 };
+use meter::restart::{RESTART_COMMANDS_VARIABLE, RestartCommands};
 use meter::statusline::{
     DayStartInput, Facts, GitState, Input, Snapshot, day_start, parse_porcelain, render, to_ansi,
 };
@@ -72,15 +74,12 @@ fn run_statusline() -> u8 {
     let now = Zoned::now();
     let home = std::env::var("HOME").ok();
     let git = input.current_dir.value().and_then(|dir| read_git(dir));
-    let histra_checkout = input
-        .project_dir
-        .value()
-        .is_some_and(|dir| Path::new(dir).join(".histra").is_dir());
+    let restart_commands = read_restart_commands();
     let facts = Facts {
         now: &now,
         home: home.as_deref(),
         git: git.as_ref(),
-        histra_checkout,
+        restart_commands: &restart_commands,
         day_start_usd: day_start_usd(&input, &now),
     };
     let lines = render(&input, &facts);
@@ -234,6 +233,22 @@ fn write_snapshot(path: &Path, snapshot: &Snapshot) -> io::Result<()> {
     std::fs::rename(&temporary, path)
 }
 
+fn read_restart_commands() -> RestartCommands {
+    let text = match std::env::var(RESTART_COMMANDS_VARIABLE) {
+        Ok(text) => text,
+        Err(VarError::NotPresent) => return RestartCommands::default(),
+        Err(VarError::NotUnicode(_)) => {
+            eprint!("{}", message::restart_commands_not_unicode());
+            return RestartCommands::default();
+        }
+    };
+    let reading = RestartCommands::read(&text);
+    for word in &reading.refused {
+        eprint!("{}", message::restart_command_refused(word));
+    }
+    reading.commands
+}
+
 fn run_report(arguments: &ReportArguments) -> u8 {
     let zone = TimeZone::system();
     let range = match Range::resolve(arguments.bounds, &zone) {
@@ -271,12 +286,14 @@ fn run_report(arguments: &ReportArguments) -> u8 {
         .filter(|(location, _)| selection.selects(location))
         .collect();
     let (transcripts, unread) = read_transcripts(&selected, range);
+    let restart_commands = read_restart_commands();
     let report = Report::of(Gathered {
         range,
         selection: &selection,
         transcripts: &transcripts,
         unread,
         cap: arguments.cap,
+        restart_commands: &restart_commands,
     });
     let printed = match arguments.format {
         Format::Text => to_text(&report, &zone),

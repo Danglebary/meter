@@ -6,7 +6,7 @@ use jiff::tz::TimeZone;
 use serde_json::{Map, Number, Value, json};
 use std::cmp::Reverse;
 
-use super::cap::{CapSection, Difference, Outcome, Pickup, Simulation};
+use super::cap::{CapSection, Difference, Outcome, RestartTurns, Simulation};
 use super::carry::{CHARACTERS_PER_TOKEN, Carry, FillSection};
 use super::context::{Band, ContextSection, LONG_CONTEXT_FLOOR_TOKENS};
 use super::cost::{CostSection, Spend, Ttl, Writes};
@@ -17,6 +17,7 @@ use super::sessions::{SessionSection, Spread};
 use super::subagents::{Agents, SubagentSection};
 use super::tally::{add, count_one};
 use super::{Measured, Report};
+use crate::restart::RESTART_COMMANDS_VARIABLE;
 
 const NANODOLLARS_PER_CENT: u128 = 10_000_000;
 const CENTS_PER_DOLLAR: u128 = 100;
@@ -961,36 +962,46 @@ fn fill_json(fill: &FillSection) -> Value {
 
 fn cap_text(section: &CapSection) -> String {
     let heading = match section.simulation {
-        Simulation::NoCap => "Context cap: none given; `--cap <tokens>` simulates restarting each main session through a pickup before a call would pass it.".to_owned(),
-        Simulation::NoPickupTurn { cap } => {
-            format!("Context cap at {} tokens: no restart is priced without a pickup turn.", grouped(u128::from(cap)))
+        Simulation::NoCap => "Context cap: none given; `--cap <tokens>` simulates restarting each main session before a call would pass it.".to_owned(),
+        Simulation::NoRestartCommand { cap } => {
+            format!("Context cap at {} tokens: nothing is simulated.", grouped(u128::from(cap)))
         }
-        Simulation::CapAtOrBelowPickup { cap } => format!(
-            "Context cap at {} tokens: no restart is priced, since a pickup turn ends at or above the cap.",
+        Simulation::NoRestartTurn { cap } => {
+            format!("Context cap at {} tokens: no restart is priced without a restart turn.", grouped(u128::from(cap)))
+        }
+        Simulation::CapAtOrBelowRestart { cap } => format!(
+            "Context cap at {} tokens: no restart is priced, since a restart turn ends at or above the cap.",
             grouped(u128::from(cap))
         ),
         Simulation::Ran(outcome) => format!(
-            "Context cap at {} tokens: each main session restarts through a pickup before a call would pass it.",
+            "Context cap at {} tokens: each main session restarts before a call would pass it.",
             grouped(u128::from(outcome.cap))
         ),
     };
     let mut text = format!("\n{heading}\n");
-    text.push_str(&pickup_line(section.pickup));
+    let line = if section.restart_commands.is_empty() {
+        format!(
+            "{ROW_INDENT}`{RESTART_COMMANDS_VARIABLE}` names no restart command, so no restart is priced.\n"
+        )
+    } else {
+        restart_turns_line(section.restart_turns)
+    };
+    text.push_str(&line);
     if let Simulation::Ran(outcome) = section.simulation {
         text.push_str(&outcome_text(&outcome));
     }
     text
 }
 
-fn pickup_line(pickup: Option<Pickup>) -> String {
-    let Some(pickup) = pickup else {
-        return format!("{ROW_INDENT}No pickup turn opens a main session in the range.\n");
+fn restart_turns_line(restart_turns: Option<RestartTurns>) -> String {
+    let Some(restart_turns) = restart_turns else {
+        return format!("{ROW_INDENT}No restart turn opens a main session in the range.\n");
     };
     format!(
-        "{ROW_INDENT}Pickup turns opening a main session: {}, a median of {} each, ending at a median of {} tokens.\n",
-        grouped(u128::from(pickup.turns)),
-        dollars(u128::from(pickup.median_nanodollars)),
-        grouped(u128::from(pickup.median_context)),
+        "{ROW_INDENT}Restart turns opening a main session: {}, a median of {} each, ending at a median of {} tokens.\n",
+        grouped(u128::from(restart_turns.turns)),
+        dollars(u128::from(restart_turns.median_nanodollars)),
+        grouped(u128::from(restart_turns.median_context)),
     )
 }
 
@@ -1033,18 +1044,19 @@ fn outcome_text(outcome: &Outcome) -> String {
 }
 
 fn cap_json(section: &CapSection) -> Value {
-    let pickup = section.pickup.map(|pickup| {
+    let restart_turns = section.restart_turns.map(|restart_turns| {
         json!({
-            "turns": pickup.turns,
-            "median_usd": usd(u128::from(pickup.median_nanodollars)),
-            "median_ending_context_tokens": pickup.median_context,
+            "turns": restart_turns.turns,
+            "median_usd": usd(u128::from(restart_turns.median_nanodollars)),
+            "median_ending_context_tokens": restart_turns.median_context,
         })
     });
     let (outcome, cap, simulated) = match section.simulation {
         Simulation::NoCap => ("no_cap_given", None, Value::Null),
-        Simulation::NoPickupTurn { cap } => ("no_pickup_turn", Some(cap), Value::Null),
-        Simulation::CapAtOrBelowPickup { cap } => {
-            ("cap_at_or_below_pickup_context", Some(cap), Value::Null)
+        Simulation::NoRestartCommand { cap } => ("no_restart_command", Some(cap), Value::Null),
+        Simulation::NoRestartTurn { cap } => ("no_restart_turn", Some(cap), Value::Null),
+        Simulation::CapAtOrBelowRestart { cap } => {
+            ("cap_at_or_below_restart_context", Some(cap), Value::Null)
         }
         Simulation::Ran(ran) => ("simulated", Some(ran.cap), outcome_json(&ran)),
     };
@@ -1052,7 +1064,8 @@ fn cap_json(section: &CapSection) -> Value {
         "thread": Thread::Main.name(),
         "cap_tokens": cap,
         "outcome": outcome,
-        "pickup_turns": pickup,
+        "restart_commands": section.restart_commands.as_slice(),
+        "restart_turns": restart_turns,
         "simulated": simulated,
     })
 }

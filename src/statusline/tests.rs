@@ -4,6 +4,7 @@
 //! 2026-10-28 15:00, a Wednesday, at UTC-7.
 
 use super::*;
+use crate::restart::RestartCommands;
 use jiff::Zoned;
 use jiff::civil::{Date, date};
 use jiff::tz::{TimeZone, offset};
@@ -34,15 +35,15 @@ fn seconds_from_now(seconds: i64) -> i64 {
 fn base() -> Value {
     json!({
         "session_id": "abc123",
-        "cwd": "/home/admin/projects/pirr",
-        "workspace": { "current_dir": "/home/admin/projects/pirr", "project_dir": "/home/admin/projects/pirr" },
+        "cwd": "/home/admin/projects/orchard",
+        "workspace": { "current_dir": "/home/admin/projects/orchard", "project_dir": "/home/admin/projects/orchard" },
         "model": { "id": "claude-opus-5-5", "display_name": "Opus 5.5" },
         "effort": { "level": "xhigh" },
         "context_window": { "total_input_tokens": 143_000, "context_window_size": 1_000_000 },
         "prompt_cache": { "warm": true, "caching_observed": true, "ttl": "1h", "expires_at": seconds_from_now(42 * 60) },
         "rate_limits": { "seven_day": { "used_percentage": 20.0, "resets_at": epoch(&at(date(2026, 11, 3), 1, 0)) } },
         "cost": { "total_cost_usd": 21.45 },
-        "pr": { "number": 51, "url": "https://github.com/Danglebary/pirr/pull/51" }
+        "pr": { "number": 51, "url": "https://github.com/example/orchard/pull/51" }
     })
 }
 
@@ -73,7 +74,7 @@ fn clean_branch() -> GitState {
 struct Run {
     input: Value,
     git: Option<GitState>,
-    histra_checkout: bool,
+    restart_commands: RestartCommands,
     day_start_usd: Option<f64>,
 }
 
@@ -82,7 +83,7 @@ impl Run {
         Self {
             input,
             git: Some(clean_branch()),
-            histra_checkout: false,
+            restart_commands: RestartCommands::default(),
             day_start_usd: None,
         }
     }
@@ -93,7 +94,7 @@ impl Run {
             now: &now,
             home: Some("/home/admin"),
             git: self.git.as_ref(),
-            histra_checkout: self.histra_checkout,
+            restart_commands: &self.restart_commands,
             day_start_usd: self.day_start_usd,
         };
         render(&Input::read(&self.input), &facts)
@@ -119,7 +120,7 @@ mod given_a_usage_limited_session {
         assert_eq!(
             Run::of(base()).texts(),
             [
-                "~/projects/pirr on main* · PR #51",
+                "~/projects/orchard on main* · PR #51",
                 "opus xhigh | 143k · warm · 42m",
                 "7d 20% · resets 11/3 @ 1am",
             ]
@@ -186,13 +187,13 @@ mod given_the_cache_state {
     }
 
     #[test]
-    fn when_the_cache_is_cold_in_a_histra_checkout_then_the_hint_adds_the_pickup() {
+    fn when_the_cache_is_cold_and_restart_commands_are_named_then_the_hint_adds_the_first() {
         let mut run = Run::of(with(&[("/prompt_cache/warm", Some(json!(false)))]));
-        run.histra_checkout = true;
+        run.restart_commands = RestartCommands::read("/resume-work /team:resume-work").commands;
 
         assert_eq!(
             run.texts()[1],
-            "opus xhigh | 143k · cold · /clear → /histra:pickup"
+            "opus xhigh | 143k · cold · /clear → /resume-work"
         );
     }
 
@@ -454,7 +455,7 @@ mod given_a_malformed_field {
                 "opus xhigh | 143k",
                 1,
             ),
-            ("/pr/number", json!(-3), "~/projects/pirr on main*", 0),
+            ("/pr/number", json!(-3), "~/projects/orchard on main*", 0),
         ];
 
         for (pointer, value, expected, line) in rows {
@@ -497,7 +498,7 @@ mod given_the_location {
                     untracked: false,
                 }),
                 base(),
-                "~/projects/pirr on 1a2b3c4 · PR #51",
+                "~/projects/orchard on 1a2b3c4 · PR #51",
             ),
             (
                 Some(GitState {
@@ -507,13 +508,13 @@ mod given_the_location {
                     untracked: true,
                 }),
                 base(),
-                "~/projects/pirr on main+*? · PR #51",
+                "~/projects/orchard on main+*? · PR #51",
             ),
-            (None, base(), "~/projects/pirr · PR #51"),
+            (None, base(), "~/projects/orchard · PR #51"),
             (
                 Some(clean_branch()),
                 with(&[("/pr/kind", Some(json!("mr")))]),
-                "~/projects/pirr on main* · MR !51",
+                "~/projects/orchard on main* · MR !51",
             ),
             (
                 Some(clean_branch()),
