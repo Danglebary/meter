@@ -6,7 +6,7 @@ The engineering style guide at `~/.claude/CLAUDE.md` governs. This file states o
 
 ## Decisions
 
-meter records its decisions in the pirr ledger, in a stream of its own in the machine's shared store, which `.pirr/config.json` names. `pirr` runs from the `PATH`. Before acting on a design claim or raising a row, read what the ledger holds: `pirr guide reading/existing`.
+meter records its decisions in the Histra ledger, in a stream of its own in the machine's shared store, which `.histra/config.json` names. `histra` runs from the `PATH`. Before acting on a design claim or raising a row, read what the ledger holds: `histra guide reading/existing`.
 
 ## Running things
 
