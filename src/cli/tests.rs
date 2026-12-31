@@ -105,6 +105,8 @@ mod given_the_report_command {
             "200000",
             "--format",
             "json",
+            "--by",
+            "week",
         ];
 
         assert_eq!(
@@ -118,6 +120,7 @@ mod given_the_report_command {
                 projects: words(&["/home/admin/projects/meter"]),
                 cap: Some(200_000),
                 format: Format::Json,
+                by: Some(Grouping::Week),
             }))
         );
     }
@@ -184,6 +187,43 @@ mod given_the_report_command {
         assert_eq!(
             parsed(&["report", "--limit", "100"]),
             Err(UsageFault::UnknownArgument("--limit".to_owned()))
+        );
+    }
+}
+
+mod given_a_grouping {
+    use super::*;
+
+    #[test]
+    fn when_it_is_week_or_model_then_the_report_splits_by_it() {
+        let rows = [("week", Grouping::Week), ("model", Grouping::Model)];
+
+        for (word, by) in rows {
+            let expected = ReportArguments {
+                by: Some(by),
+                ..ReportArguments::default()
+            };
+            assert_eq!(
+                parsed(&["report", "--by", word]),
+                Ok(Command::Report(expected)),
+                "{word}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_it_is_any_other_word_then_it_is_refused_with_the_value() {
+        assert_eq!(
+            parsed(&["report", "--by", "month"]),
+            Err(UsageFault::InvalidValue(Flag::By, "month".to_owned()))
+        );
+    }
+
+    #[test]
+    fn when_it_is_given_twice_then_it_is_refused_by_name() {
+        assert_eq!(
+            parsed(&["report", "--by", "week", "--by", "model"]),
+            Err(UsageFault::RepeatedFlag(Flag::By))
         );
     }
 }

@@ -3,15 +3,18 @@
 //! its call through the parser's pairing, and what user and attachment records add to the
 //! context is placed among the calls that carry it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use claude_code_transcript::calls::{self, Awaited, Completed, Paired, Pairing};
-use claude_code_transcript::record::{self, Assistant, Attachment, TOKENS_PER_FIELD_MAX, User};
+use claude_code_transcript::record::{
+    self, Assistant, Attachment, TOKENS_PER_FIELD_MAX, ToolResult, User,
+};
 use jiff::Timestamp;
 
 use super::carry::{Carriage, Carried, Placed, carriage};
 use super::content::{
-    Item, Prompt, attachment_item, bash_program, content_characters, prompt, user_items,
+    Fingerprint, Item, Prompt, attachment_item, bash_program, content_characters, fingerprint,
+    prompt, user_items,
 };
 use super::range::{Range, Thread};
 
@@ -172,16 +175,13 @@ fn attachment_line(attachment: &Attachment) -> Line {
     }
 }
 
-/// What a result paired with its call carries: the call's tool and a Bash call's program,
-/// and the result's characters.
-fn result_carried(paired: Paired) -> (Carried, u64) {
-    let program = bash_program(&paired.call.tool_use);
-    let characters = content_characters(&paired.result.parts);
-    let carried = Carried::ToolResult {
-        tool: paired.call.tool_use.name,
-        program,
-    };
-    (carried, characters)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolOutcome {
+    pub timestamp: Timestamp,
+    pub tool: String,
+    pub program: Option<String>,
+    pub characters: u64,
+    pub repeated: bool,
 }
 
 /// One call to a model: the time, model, and effort of its first record, and the usage of
@@ -214,6 +214,8 @@ pub struct Transcript {
     pub opening: Option<Opening>,
     /// When each compaction boundary the transcript records fell, earliest first.
     pub compactions: Vec<Timestamp>,
+    pub prompts: Vec<Timestamp>,
+    pub results: Vec<ToolOutcome>,
 }
 
 /// A turn of a transcript: from its prompt up to the next prompt, where one followed.
@@ -273,6 +275,9 @@ pub struct Fold {
     placed: Vec<Placed>,
     prompts: Vec<(Timestamp, Prompt)>,
     compactions: Vec<Timestamp>,
+    prompted_at: Vec<Timestamp>,
+    results: Vec<ToolOutcome>,
+    fingerprints: HashSet<Fingerprint>,
 }
 
 impl Fold {
@@ -288,6 +293,9 @@ impl Fold {
             placed: Vec::new(),
             prompts: Vec::new(),
             compactions: Vec::new(),
+            prompted_at: Vec::new(),
+            results: Vec::new(),
+            fingerprints: HashSet::new(),
         }
     }
 
@@ -319,20 +327,14 @@ impl Fold {
                 if let Some(prompt) = prompt {
                     self.take_prompt(timestamp, prompt);
                 }
-                // A result outside the range still completes its call, so the calls
-                // awaiting are those whose results have not arrived.
-                let held = self.range.holds(timestamp);
                 for item in items {
-                    let (carried, characters) = match item {
-                        Item::ToolResult(result) => match self.pairing.complete(result) {
-                            Completed::Paired(paired) => result_carried(paired),
-                            // A result completing no awaited call is left out.
-                            Completed::Unawaited(_) => continue,
-                        },
-                        Item::Text { class, characters } => (Carried::Text(class), characters),
-                    };
-                    if held {
-                        self.place(carried, characters);
+                    match item {
+                        Item::ToolResult(result) => self.take_result(timestamp, result),
+                        Item::Text { class, characters } => {
+                            if self.range.holds(timestamp) {
+                                self.place(Carried::Text(class), characters);
+                            }
+                        }
                     }
                 }
             }
@@ -341,8 +343,45 @@ impl Fold {
     }
 
     fn take_prompt(&mut self, timestamp: Timestamp, prompt: Prompt) {
+        self.prompted_at.push(timestamp);
         if self.prompts.len() < PROMPTS_KEPT_MAX {
             self.prompts.push((timestamp, prompt));
+        }
+    }
+
+    fn take_result(&mut self, timestamp: Timestamp, result: ToolResult) {
+        match self.pairing.complete(result) {
+            Completed::Unawaited(_) => {}
+            Completed::Paired(paired) => {
+                let repeated = self.repeats(&paired);
+                if self.range.holds(timestamp) {
+                    let program = bash_program(&paired.call.tool_use);
+                    let characters = content_characters(&paired.result.parts);
+                    let tool = paired.call.tool_use.name;
+                    let carried = Carried::ToolResult {
+                        tool: tool.clone(),
+                        program: program.clone(),
+                    };
+                    self.place(carried, characters);
+                    self.results.push(ToolOutcome {
+                        timestamp,
+                        tool,
+                        program,
+                        characters,
+                        repeated,
+                    });
+                }
+            }
+        }
+    }
+
+    fn repeats(&mut self, paired: &Paired) -> bool {
+        match fingerprint(&paired.result.parts) {
+            None => false,
+            Some(fingerprint) => {
+                let new = self.fingerprints.insert(fingerprint);
+                !new
+            }
         }
     }
 
@@ -428,6 +467,8 @@ impl Fold {
         let opening = opening(&self.prompts);
         let mut compactions = self.compactions;
         compactions.sort_unstable();
+        let mut prompts = self.prompted_at;
+        prompts.sort_unstable();
         let Ok(synthetic) = u64::try_from(synthetic.len()) else {
             unreachable!("a count of calls fits a u64")
         };
@@ -442,6 +483,8 @@ impl Fold {
             carriage,
             opening,
             compactions,
+            prompts,
+            results: self.results,
         }
     }
 }

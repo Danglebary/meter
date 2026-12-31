@@ -19,6 +19,10 @@ use super::tally::{add, count_one};
 use super::{Measured, Report};
 use crate::restart::RESTART_COMMANDS_VARIABLE;
 
+mod growth;
+
+use growth::{growth_json, growth_text};
+
 const NANODOLLARS_PER_CENT: u128 = 10_000_000;
 const CENTS_PER_DOLLAR: u128 = 100;
 const NANODOLLARS_PER_DOLLAR: u128 = 1_000_000_000;
@@ -90,6 +94,7 @@ pub fn to_text(report: &Report, zone: &TimeZone) -> String {
         text.push_str(&cost_text(&report.cost));
         text.push_str(&context_text(&report.context));
         text.push_str(&sessions_text(&report.sessions));
+        text.push_str(&growth_text(&report.growth));
         text.push_str(&rebuild_text(&report.rebuilds));
         text.push_str(&subagent_text(&report.subagents));
         text.push_str(&fill_text(&report.fill));
@@ -426,6 +431,7 @@ pub fn to_json(report: &Report) -> String {
         "cost": cost_json(&report.cost),
         "context": context_json(&report.context),
         "sessions": sessions_json(&report.sessions),
+        "growth": growth_json(&report.growth),
         "rebuilds": rebuild_json(&report.rebuilds),
         "subagents": subagent_json(&report.subagents),
         "fill": fill_json(&report.fill),

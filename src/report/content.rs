@@ -3,6 +3,8 @@
 //! read and a tool result once its call is known. A character is a Unicode scalar value,
 //! the unit jq's `length` counts.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use claude_code_transcript::record::{self, Attachment, ResultPart, ToolResult, UserBlock};
 use serde_json::Value;
 
@@ -174,6 +176,28 @@ pub fn content_characters(parts: &[ResultPart]) -> u64 {
 
 fn json_characters(value: &Value) -> u64 {
     characters(&value.to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Fingerprint {
+    hash: u64,
+    characters: u64,
+}
+
+#[must_use]
+pub fn fingerprint(parts: &[ResultPart]) -> Option<Fingerprint> {
+    let mut hasher = DefaultHasher::new();
+    for part in parts {
+        match part {
+            ResultPart::Text(text) => text.hash(&mut hasher),
+            ResultPart::Other(value) => value.to_string().hash(&mut hasher),
+            ResultPart::Image => return None,
+        }
+    }
+    Some(Fingerprint {
+        hash: hasher.finish(),
+        characters: content_characters(parts),
+    })
 }
 
 fn characters(text: &str) -> u64 {
