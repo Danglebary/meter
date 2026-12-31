@@ -17,6 +17,7 @@ const SHELL_INPUT_TAG: &str = "bash-input";
 const BASH_TOOL: &str = "Bash";
 const COMMAND_FIELD: &str = "command";
 const DIRECTORY_CHANGE: &str = "cd ";
+const COMMENT_OPENING: char = '#';
 
 /// One thing a record adds to the context.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,15 +208,13 @@ fn characters(text: &str) -> u64 {
     count
 }
 
-/// The program a Bash command line runs: the first word of its first line that is no shell
-/// variable assignment, after a leading `cd` into a directory joined by `&&` or `;`.
 #[must_use]
 pub fn program(command: &str) -> Option<String> {
     let trimmed = command.trim_start();
     let after_cd = if trimmed.starts_with(DIRECTORY_CHANGE) {
         let joint = trimmed
             .char_indices()
-            .find(|&(_, letter)| letter == '&' || letter == ';')
+            .find(|&(_, letter)| ['&', ';', '\n'].contains(&letter))
             .map(|(index, _)| index);
         match joint.and_then(|index| trimmed.get(index..)) {
             Some(rest) => rest.trim_start_matches(['&', ';']).trim_start(),
@@ -224,9 +223,10 @@ pub fn program(command: &str) -> Option<String> {
     } else {
         trimmed
     };
-    let first_line = after_cd.lines().next()?;
-    let word = first_line
-        .split_whitespace()
+    let word = after_cd
+        .lines()
+        .filter(|line| !line.trim_start().starts_with(COMMENT_OPENING))
+        .flat_map(str::split_whitespace)
         .find(|word| !is_assignment(word))?;
     Some(word.trim_end_matches(';').to_owned())
 }
