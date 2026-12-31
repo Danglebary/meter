@@ -469,6 +469,8 @@ impl Fold {
         compactions.sort_unstable();
         let mut prompts = self.prompted_at;
         prompts.sort_unstable();
+        let mut results = self.results;
+        results.sort_by_key(|outcome| outcome.timestamp);
         let Ok(synthetic) = u64::try_from(synthetic.len()) else {
             unreachable!("a count of calls fits a u64")
         };
@@ -484,7 +486,7 @@ impl Fold {
             opening,
             compactions,
             prompts,
-            results: self.results,
+            results,
         }
     }
 }

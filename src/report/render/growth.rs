@@ -3,22 +3,23 @@ use std::cmp::Reverse;
 use serde_json::{Value, json};
 
 use super::{
-    Cell, Noun, Portion, ROW_INDENT, checked, counted, grouped, header_row, integer, section,
-    share, spread_json, thousands,
+    Cell, Noun, Portion, ROW_INDENT, counted, grouped, header_row, integer, section, share,
+    spread_json, thousands,
 };
 use crate::cli::Grouping;
 use crate::report::context::LONG_CONTEXT_FLOOR_TOKENS;
 use crate::report::growth::{
     ACTIVE_GAP_MILLISECONDS_MAX, Growth, GrowthSection, OVERSIZED_FLOOR_CHARACTERS, Progress,
-    Results, Source,
+    Results, Source, estimated_tokens,
 };
 use crate::report::sessions::spread;
-use crate::report::tally::{add, count_one, plus};
+use crate::report::tally::{add, count_one, plus, rounded_quotient};
 
 const EVERY_SESSION: &str = "all";
 const NO_FIGURE: &str = "-";
 const MINUTE_MILLISECONDS: u64 = 1_000 * 60;
 const SOURCES_SHOWN_MAX: usize = 15;
+const SOURCES_ACROSS_MAX: usize = 8;
 const OTHER_SOURCE: Noun = Noun {
     one: "other tool or program",
     many: "other tools and programs",
@@ -34,6 +35,9 @@ pub(super) fn growth_text(growth: &GrowthSection) -> String {
     text.push_str(&parts_text(&rows));
     text.push_str(&results_text(&rows));
     text.push_str(&sources_text(&growth.all));
+    if growth.by.is_some() {
+        text.push_str(&sources_across_text(&rows, &growth.all));
+    }
     text
 }
 
@@ -77,7 +81,7 @@ fn speed_text(rows: &[(String, &Growth)]) -> String {
         ]);
     }
     let heading = format!(
-        "How fast a main session's context grows, in tokens, and the median session's way to {floor}"
+        "How fast a main session's context grows, in tokens, and the median calls, prompts, and minutes of the sessions that reached {floor}"
     );
     section(&heading, &cells)
 }
@@ -92,7 +96,7 @@ fn definition_line(by: Option<Grouping>) -> String {
         Some(Grouping::Model) => " A session counts under the model that ran most of its calls.",
     };
     format!(
-        "{ROW_INDENT}A session is measured up to its first compaction. A gap between calls counts as active for at most {minutes} minutes, and a prompt counts where the user typed it and a call answered it.{grouping}\n"
+        "{ROW_INDENT}A session is measured up to its first compaction. A gap between calls counts as active for at most {minutes} minutes, and a prompt counts where a call answered it, whether the user, a script, or a plugin sent it.{grouping}\n"
     )
 }
 
@@ -102,7 +106,9 @@ fn parts_text(rows: &[(String, &Growth)]) -> String {
         "",
         "model output",
         "",
-        "results and prompts",
+        "tool results",
+        "",
+        "everything else",
         "",
     ])];
     for (name, growth) in rows {
@@ -111,16 +117,18 @@ fn parts_text(rows: &[(String, &Growth)]) -> String {
         let parts = [
             growth.starting_tokens,
             growth.output_tokens,
-            growth.input_tokens,
+            growth.result_tokens,
+            growth.other_tokens,
         ];
         for part in parts {
-            row.push(Cell::right(figure(mean(part, growth.sessions))));
+            let mean = rounded_quotient(part, u128::from(growth.sessions));
+            row.push(Cell::right(figure(mean)));
             row.push(Cell::right(share(Portion { part, whole })));
         }
         cells.push(row);
     }
     section(
-        "What a main session's context is made of, in mean tokens a session",
+        "What a main session's context is made of, in mean tokens a session, with tool results estimated at 2.5 characters a token",
         &cells,
     )
 }
@@ -131,6 +139,7 @@ fn results_text(rows: &[(String, &Growth)]) -> String {
         "mean characters",
         "large",
         "large share",
+        "repeated",
         "repeated share",
     ])];
     let mut held: u64 = 0;
@@ -143,6 +152,7 @@ fn results_text(rows: &[(String, &Growth)]) -> String {
             Cell::right(mean_characters(every)),
             Cell::right(grouped(u128::from(every.oversized))),
             Cell::right(share_of(every.oversized_characters, every)),
+            Cell::right(grouped(u128::from(every.repeated))),
             Cell::right(share_of(every.repeated_characters, every)),
         ]);
     }
@@ -167,6 +177,7 @@ fn sources_text(growth: &Growth) -> String {
         "share",
         "large",
         "large share",
+        "repeated",
         "repeated share",
     ])];
     let mut rest = Results::default();
@@ -189,6 +200,47 @@ fn sources_text(growth: &Growth) -> String {
     )
 }
 
+fn sources_across_text(rows: &[(String, &Growth)], all: &Growth) -> String {
+    let largest: Vec<&Source> = largest_first(all)
+        .into_iter()
+        .map(|(source, _)| source)
+        .take(SOURCES_ACROSS_MAX)
+        .collect();
+    if largest.is_empty() {
+        return String::new();
+    }
+    let names: Vec<String> = largest.iter().map(|source| source.name()).collect();
+    let mut header: Vec<&str> = names.iter().map(String::as_str).collect();
+    header.push("the rest");
+    let mut cells = vec![header_row(&header)];
+    for (name, growth) in rows {
+        let mut row = vec![Cell::left(name.clone())];
+        let mut shown: u64 = 0;
+        for source in &largest {
+            let results = growth.results.get(source).copied().unwrap_or_default();
+            shown = plus(shown, results.characters);
+            row.push(Cell::right(per_call(results.characters, growth)));
+        }
+        let Some(rest) = growth.every_result().characters.checked_sub(shown) else {
+            unreachable!("the tools shown hold part of the characters: {shown}")
+        };
+        row.push(Cell::right(per_call(rest, growth)));
+        cells.push(row);
+    }
+    section(
+        "Tokens of tool results added per call, by the tools and programs that added most, estimated the same way",
+        &cells,
+    )
+}
+
+fn per_call(characters: u64, growth: &Growth) -> String {
+    let tokens = u128::from(estimated_tokens(characters));
+    figure(rounded_quotient(
+        tokens,
+        u128::from(growth.calls_after_first),
+    ))
+}
+
 fn source_row(name: String, results: Results, every: Results) -> Vec<Cell> {
     vec![
         Cell::left(name),
@@ -197,13 +249,14 @@ fn source_row(name: String, results: Results, every: Results) -> Vec<Cell> {
         Cell::right(share_of(results.characters, every)),
         Cell::right(grouped(u128::from(results.oversized))),
         Cell::right(share_of(results.oversized_characters, every)),
+        Cell::right(grouped(u128::from(results.repeated))),
         Cell::right(share_of(results.repeated_characters, every)),
     ]
 }
 
 fn mean_characters(results: Results) -> String {
     let characters = u128::from(results.characters);
-    figure(mean(characters, results.results))
+    figure(rounded_quotient(characters, u128::from(results.results)))
 }
 
 fn share_of(characters: u64, whole: Results) -> String {
@@ -261,16 +314,6 @@ fn figure(value: Option<u128>) -> String {
     value.map_or_else(|| NO_FIGURE.to_owned(), grouped)
 }
 
-fn mean(amount: u128, count: u64) -> Option<u128> {
-    if count == 0 {
-        return None;
-    }
-    let count = u128::from(count);
-    let half = checked(count.checked_div(2));
-    let raised = add(amount, half);
-    raised.checked_div(count)
-}
-
 fn minutes(milliseconds: u64) -> u64 {
     let half = MINUTE_MILLISECONDS / 2;
     let raised = milliseconds.saturating_add(half);
@@ -319,7 +362,8 @@ fn grown_json(growth: &Growth) -> Value {
         },
         "starting_tokens": integer(growth.starting_tokens),
         "output_tokens": integer(growth.output_tokens),
-        "input_tokens": integer(growth.input_tokens),
+        "tool_result_tokens": integer(growth.result_tokens),
+        "other_tokens": integer(growth.other_tokens),
         "tool_results": results,
     })
 }

@@ -674,16 +674,16 @@ Per main session, over 1 session
   starting context   120,010   120,010   120,010   120,010
   calls                    2         2         2         2
 
-How fast a main session's context grows, in tokens, and the median session's way to 300k
+How fast a main session's context grows, in tokens, and the median calls, prompts, and minutes of the sessions that reached 300k
                     sessions   per call   per prompt   per active hour   reached 300k   calls   prompts   active min   elapsed min
   claude-opus-5-5          1          0            -                 0              0       -         -            -             -
   all                      1          0            -                 0              0       -         -            -             -
-  A session is measured up to its first compaction. A gap between calls counts as active for at most 5 minutes, and a prompt counts where the user typed it and a call answered it. A session counts under the model that ran most of its calls.
+  A session is measured up to its first compaction. A gap between calls counts as active for at most 5 minutes, and a prompt counts where a call answered it, whether the user, a script, or a plugin sent it. A session counts under the model that ran most of its calls.
 
-What a main session's context is made of, in mean tokens a session
-                    startup            model output          results and prompts
-  claude-opus-5-5   120,010   100.0%              0   0.0%                     0   0.0%
-  all               120,010   100.0%              0   0.0%                     0   0.0%
+What a main session's context is made of, in mean tokens a session, with tool results estimated at 2.5 characters a token
+                    startup            model output          tool results          everything else
+  claude-opus-5-5   120,010   100.0%              0   0.0%              0   0.0%                 0   0.0%
+  all               120,010   100.0%              0   0.0%              0   0.0%                 0   0.0%
 
 Cache rebuilds: calls after their transcript's first writing over half of a context above 30k
   main   gap under 5m   within both TTLs   1 rebuild   $1.00   1 after a model switch
@@ -2020,7 +2020,7 @@ mod given_main_sessions_whose_context_grows {
 
         assert_eq!(growth.starting_tokens, 50_000);
         assert_eq!(growth.output_tokens, 1_000);
-        assert_eq!(growth.input_tokens, 3_000);
+        assert_eq!(growth.other_tokens, 3_000);
         assert_eq!(growth.tokens_per_call(), Some(4_000));
     }
 
@@ -2034,6 +2034,49 @@ mod given_main_sessions_whose_context_grows {
 
         assert_eq!(growth.grown_tokens(), 2_000);
         assert_eq!(growth.tokens_per_call(), Some(1_000));
+    }
+
+    #[test]
+    fn when_a_result_arrives_between_calls_then_it_takes_its_estimate_of_the_growth() {
+        let growth = growth_of(&[
+            tool_line("t1", "2026-10-30T10:00:00Z", "cat a"),
+            result_line("t1", "2026-10-30T10:00:01Z", &json!("x".repeat(1_000))),
+            reading_line("b", "2026-10-30T10:01:00Z", 510),
+        ]);
+
+        assert_eq!(growth.output_tokens, 10);
+        assert_eq!(growth.result_tokens, 400);
+        assert_eq!(growth.other_tokens, 100);
+    }
+
+    #[test]
+    fn when_a_results_estimate_passes_the_growth_then_it_takes_no_more_than_the_growth() {
+        let growth = growth_of(&[
+            tool_line("t1", "2026-10-30T10:00:00Z", "cat a"),
+            result_line("t1", "2026-10-30T10:00:01Z", &json!("x".repeat(1_000))),
+            reading_line("b", "2026-10-30T10:01:00Z", 310),
+        ]);
+
+        assert_eq!(growth.result_tokens, 300);
+        assert_eq!(growth.other_tokens, 0);
+    }
+
+    #[test]
+    fn when_a_session_holds_many_prompts_then_every_one_answered_counts() {
+        let mut lines = Vec::new();
+        let turns = [
+            ("a", "2026-10-30T10:00:00Z", "2026-10-30T10:00:01Z"),
+            ("b", "2026-10-30T10:01:00Z", "2026-10-30T10:01:01Z"),
+            ("c", "2026-10-30T10:02:00Z", "2026-10-30T10:02:01Z"),
+            ("d", "2026-10-30T10:03:00Z", "2026-10-30T10:03:01Z"),
+            ("e", "2026-10-30T10:04:00Z", "2026-10-30T10:04:01Z"),
+        ];
+        for (id, prompted, answered) in turns {
+            lines.push(prompt_line(prompted, "go on"));
+            lines.push(reading_line(id, answered, 50_000));
+        }
+
+        assert_eq!(growth_of(&lines).prompts, 5);
     }
 
     #[test]
@@ -2070,6 +2113,17 @@ mod given_main_sessions_whose_context_grows {
 
         assert_eq!(growth.tokens_per_prompt(), Some(1_000));
         assert_eq!(growth.tokens_per_call(), Some(20_500));
+    }
+
+    #[test]
+    fn when_a_rate_falls_between_two_tokens_then_it_rounds_half_up() {
+        let growth = growth_of(&[
+            reading_line("a", "2026-10-30T10:00:00Z", 50_000),
+            reading_line("b", "2026-10-30T10:01:00Z", 50_003),
+            reading_line("c", "2026-10-30T10:02:00Z", 50_003),
+        ]);
+
+        assert_eq!(growth.tokens_per_call(), Some(2));
     }
 
     #[test]
@@ -2260,23 +2314,37 @@ mod given_main_sessions_whose_context_grows {
         assert_eq!(groups, [&Group::Model("claude-fable-5-1".to_owned())]);
     }
 
+    fn two_sessions() -> [Transcript; 2] {
+        let same = json!("y".repeat(10_000));
+        let first = [
+            prompt_line("2026-10-30T09:59:59Z", "begin"),
+            tool_line("t1", "2026-10-30T10:00:00Z", "zcat a"),
+            result_line("t1", "2026-10-30T10:00:01Z", &json!("x".repeat(40_000))),
+            reading_line("b", "2026-10-30T10:10:00Z", 300_000),
+            tool_line("t2", "2026-10-30T10:11:00Z", "git log"),
+            result_line("t2", "2026-10-30T10:11:01Z", &same),
+        ];
+        let second = [
+            prompt_line("2026-10-30T09:59:59Z", "begin"),
+            tool_line("t1", "2026-10-30T10:00:00Z", "git log"),
+            result_line("t1", "2026-10-30T10:00:01Z", &same),
+            tool_line("t2", "2026-10-30T10:01:00Z", "git log"),
+            result_line("t2", "2026-10-30T10:01:01Z", &same),
+            reading_line("c", "2026-10-30T10:02:00Z", 100_000),
+            reading_line("d", "2026-10-30T10:03:31Z", 300_000),
+        ];
+        [
+            folded_lines(&first, Range::default()),
+            folded_lines(&second, Range::default()),
+        ]
+    }
+
     #[test]
     fn when_rendered_then_each_group_and_the_whole_take_a_row_in_every_table() {
-        let session = folded_lines(
-            &[
-                prompt_line("2026-10-30T09:59:59Z", "begin"),
-                tool_line("t1", "2026-10-30T10:00:00Z", "cat a"),
-                result_line("t1", "2026-10-30T10:00:01Z", &json!("x".repeat(30_000))),
-                reading_line("b", "2026-10-30T10:10:00Z", 300_000),
-                tool_line("t2", "2026-10-30T10:11:00Z", "git log"),
-                result_line("t2", "2026-10-30T10:11:01Z", &json!("y".repeat(10_000))),
-            ],
-            Range::default(),
-        );
         let report = Report::of(Gathered {
             range: Range::default(),
             selection: &Selection::default(),
-            transcripts: &[session],
+            transcripts: &two_sessions(),
             unread: 0,
             cap: None,
             restart_commands: &RestartCommands::default(),
@@ -2285,33 +2353,99 @@ mod given_main_sessions_whose_context_grows {
         });
 
         let text = to_text(&report, &zone());
+        let value: serde_json::Value = serde_json::from_str(&to_json(&report)).unwrap();
 
+        let whole = &value["growth"]["all"];
+        assert_eq!(whole["output_tokens"], json!(20));
+        assert_eq!(whole["tool_result_tokens"], json!(20_000));
+        assert_eq!(whole["other_tokens"], json!(579_980));
+        assert_eq!(whole["reached"]["calls"]["median"], json!(2));
+        assert_eq!(value["growth"]["groups"][0]["growth"], *whole);
         let from = text.find("How fast a main session's").unwrap();
         let to = text.find("\nCache rebuilds").unwrap();
         assert_eq!(
             text.get(from..to).unwrap(),
             "\
-How fast a main session's context grows, in tokens, and the median session's way to 300k
+How fast a main session's context grows, in tokens, and the median calls, prompts, and minutes of the sessions that reached 300k
                sessions   per call   per prompt   per active hour   reached 300k   calls   prompts   active min   elapsed min
-  2026-10-26          1    150,000      300,000         3,000,000              1       2         1            5            10
-  all                 1    150,000      300,000         3,000,000              1       2         1            5            10
-  A session is measured up to its first compaction. A gap between calls counts as active for at most 5 minutes, and a prompt counts where the user typed it and a call answered it. A session counts in the week, named by its Monday, that its first call began in.
+  2026-10-26          2    120,000      300,000         3,782,837              2       2         1            4             4
+  all                 2    120,000      300,000         3,782,837              2       2         1            4             4
+  A session is measured up to its first compaction. A gap between calls counts as active for at most 5 minutes, and a prompt counts where a call answered it, whether the user, a script, or a plugin sent it. A session counts in the week, named by its Monday, that its first call began in.
 
-What a main session's context is made of, in mean tokens a session
-               startup          model output          results and prompts
-  2026-10-26         0   0.0%             10   0.0%               299,990   100.0%
-  all                0   0.0%             10   0.0%               299,990   100.0%
+What a main session's context is made of, in mean tokens a session, with tool results estimated at 2.5 characters a token
+               startup          model output          tool results          everything else
+  2026-10-26         0   0.0%             10   0.0%         10,000   3.3%           289,990   96.7%
+  all                0   0.0%             10   0.0%         10,000   3.3%           289,990   96.7%
 
 Tool results in the main thread, each share being of the row's characters: a large one holds over 20,000, and a repeated one the text of an earlier result in its session
-               results   mean characters   large   large share   repeated share
-  2026-10-26         2            20,000       1         75.0%             0.0%
-  all                2            20,000       1         75.0%             0.0%
+               results   mean characters   large   large share   repeated   repeated share
+  2026-10-26         4            17,500       1         57.1%          1            14.3%
+  all                4            17,500       1         57.1%          1            14.3%
 
 The same results by tool, and Bash's by program, each share being of all their characters
-              results   mean characters   share   large   large share   repeated share
-  Bash: cat         1            30,000   75.0%       1         75.0%             0.0%
-  Bash: git         1            10,000   25.0%       0          0.0%             0.0%
+               results   mean characters   share   large   large share   repeated   repeated share
+  Bash: zcat         1            40,000   57.1%       1         57.1%          0             0.0%
+  Bash: git          3            10,000   42.9%       0          0.0%          1            14.3%
+
+Tokens of tool results added per call, by the tools and programs that added most, estimated the same way
+               Bash: zcat   Bash: git   the rest
+  2026-10-26        3,200       2,400          0
+  all               3,200       2,400          0
 "
         );
+    }
+}
+
+mod given_results_of_many_programs {
+    use super::*;
+
+    #[test]
+    fn when_rendered_then_the_programs_past_the_fifteenth_share_a_row() {
+        let mut lines = Vec::new();
+        for index in 0..17 {
+            let id = format!("t{index}");
+            lines.push(
+                json!({
+                    "type": "assistant",
+                    "sessionId": SESSION,
+                    "timestamp": "2026-10-30T10:00:00Z",
+                    "message": {
+                        "id": id,
+                        "model": "claude-opus-5-5",
+                        "content": [{ "type": "tool_use", "id": id, "name": "Bash", "input": { "command": format!("run{index:02}") } }],
+                        "usage": { "output_tokens": 10 }
+                    }
+                })
+                .to_string(),
+            );
+            lines.push(
+                json!({
+                    "type": "user",
+                    "sessionId": SESSION,
+                    "timestamp": "2026-10-30T10:00:01Z",
+                    "message": { "content": [{ "type": "tool_result", "tool_use_id": id, "content": id }] }
+                })
+                .to_string(),
+            );
+        }
+        let report = Report::of(Gathered {
+            range: Range::default(),
+            selection: &Selection::default(),
+            transcripts: &[folded_lines(&lines, Range::default())],
+            unread: 0,
+            cap: None,
+            restart_commands: &RestartCommands::default(),
+            by: None,
+            zone: &zone(),
+        });
+
+        let text = to_text(&report, &zone());
+
+        let rest = text
+            .lines()
+            .find(|line| line.contains("2 other tools and programs"))
+            .unwrap();
+        let figures: Vec<&str> = rest.split_whitespace().skip(5).collect();
+        assert_eq!(figures, ["2", "2", "9.8%", "0", "0.0%", "0", "0.0%"]);
     }
 }

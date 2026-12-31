@@ -34,7 +34,7 @@ pub use context::{
 pub use cost::{Buckets, CostSection, Spend, Ttl, Writes, cost_section};
 pub use growth::{
     ACTIVE_GAP_MILLISECONDS_MAX, Group, Growth, GrowthInput, GrowthSection,
-    OVERSIZED_FLOOR_CHARACTERS, Progress, Results, Source, growth_section,
+    OVERSIZED_FLOOR_CHARACTERS, Progress, Results, Source, estimated_tokens, growth_section,
 };
 pub use price::{Cost, PRICES_AS_OF, cache_read_rate, cost};
 pub use range::{Location, Range, RangeFault, Selection, Thread};

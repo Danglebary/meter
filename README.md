@@ -14,11 +14,11 @@ It prints three lines: the directory, branch, and pull request; the model, effor
 
 A restart turn is one that takes work back up after a `/clear`, and it opens on a slash command of your own. Name those commands, separated by whitespace, in `METER_RESTART_COMMANDS`, through the `env` block of Claude Code's `settings.json`:
 
-How fast the context grew is the tokens a main session added per call, per prompt you typed, and per active hour, and the calls, prompts, and minutes the median session took to reach 300k. What it grew from is the startup context, the model's output, and everything else, which is mostly tool results. Those are listed by tool, and Bash's by program, with the share held by results over 20,000 characters and by results repeating an earlier one word for word. No figure says how much work a session got done, since a transcript doesn't record it.
-
 ```json
 "env": { "METER_RESTART_COMMANDS": "/resume-work" }
 ```
+
+How fast the context grew is the tokens a main session added per call, per prompt, and per active hour, and the median calls, prompts, and minutes that the sessions reaching 300k took to get there. What it grew from is the startup context, the model's output, tool results, and everything else. A transcript gives no token count for a tool result, so its tokens are estimated from its characters. The results are listed by tool, and Bash's by the first program of each command, with the share held by results over 20,000 characters and by results repeating an earlier one word for word. No figure says how much work a session got done, since a transcript doesn't record it.
 
 The status line shows the first as its hint once the prompt cache is cold, `/clear → /resume-work`, and the report counts the main sessions opening on any of them, directly or after a `/clear`. A word that is no slash command is named on stderr and left out. With no command named, the hint is `/clear` and the report prices no restart. The `env` block reaches only what Claude Code starts, so a report run from a terminal of your own takes the variable from that shell.
 

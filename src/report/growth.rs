@@ -6,13 +6,15 @@ use jiff::{Timestamp, ToSpan};
 
 use super::context::LONG_CONTEXT_FLOOR_TOKENS;
 use super::range::Thread;
-use super::tally::{add, count_one, plus};
+use super::tally::{add, count_one, plus, rounded_quotient};
 use super::transcript::{Call, ToolOutcome, Transcript};
 use crate::cli::Grouping;
 
 pub const ACTIVE_GAP_MILLISECONDS_MAX: u64 = 1_000 * 60 * 5;
 pub const OVERSIZED_FLOOR_CHARACTERS: u64 = 20_000;
 const HOUR_MILLISECONDS: u128 = 1_000 * 60 * 60;
+const ESTIMATE_CHARACTERS: u64 = 5;
+const ESTIMATE_TOKENS: u64 = 2;
 
 #[derive(Debug, Clone, Copy)]
 pub struct GrowthInput<'a> {
@@ -52,7 +54,8 @@ pub struct Growth {
     pub active_milliseconds: u64,
     pub starting_tokens: u128,
     pub output_tokens: u128,
-    pub input_tokens: u128,
+    pub result_tokens: u128,
+    pub other_tokens: u128,
     pub prompted_tokens: u128,
     pub reached: Vec<Progress>,
     pub results: BTreeMap<Source, Results>,
@@ -61,7 +64,8 @@ pub struct Growth {
 impl Growth {
     #[must_use]
     pub fn grown_tokens(&self) -> u128 {
-        add(self.output_tokens, self.input_tokens)
+        let input = add(self.result_tokens, self.other_tokens);
+        add(self.output_tokens, input)
     }
 
     #[must_use]
@@ -104,7 +108,8 @@ impl Growth {
             active_milliseconds: plus(self.active_milliseconds, more.active_milliseconds),
             starting_tokens: add(self.starting_tokens, more.starting_tokens),
             output_tokens: add(self.output_tokens, more.output_tokens),
-            input_tokens: add(self.input_tokens, more.input_tokens),
+            result_tokens: add(self.result_tokens, more.result_tokens),
+            other_tokens: add(self.other_tokens, more.other_tokens),
             prompted_tokens: add(self.prompted_tokens, more.prompted_tokens),
             reached,
             results,
@@ -173,6 +178,19 @@ impl Results {
     }
 }
 
+#[must_use]
+pub fn estimated_tokens(characters: u64) -> u64 {
+    let scaled = characters.checked_mul(ESTIMATE_TOKENS);
+    let Some(tokens) = scaled.and_then(|scaled| scaled.checked_div(ESTIMATE_CHARACTERS)) else {
+        unreachable!("the characters of bounded lines, doubled, fit a u64: {characters}")
+    };
+    tokens
+}
+
+/// # Panics
+///
+/// Where a transcript's calls do not run in the order they began, or its results in the
+/// order they arrived.
 #[must_use]
 pub fn growth_section(input: GrowthInput<'_>) -> GrowthSection {
     let GrowthInput {
@@ -248,6 +266,7 @@ fn session_growth(transcript: &Transcript, stretch: Stretch<'_>) -> Growth {
     };
     let mut progress = Progress::default();
     let mut prompts_passed = 0;
+    let mut results_passed = 0;
     let mut previous: Option<&Call> = None;
     for call in stretch.calls {
         let prompts_before = transcript
@@ -258,14 +277,26 @@ fn session_growth(transcript: &Transcript, stretch: Stretch<'_>) -> Growth {
             prompts_passed = prompts_before;
         }
         progress.calls = count_one(progress.calls);
+        let results_before = transcript
+            .results
+            .partition_point(|outcome| outcome.timestamp <= call.timestamp);
+        let Some(arrived) = transcript.results.get(results_passed..results_before) else {
+            unreachable!("results run in the order they arrived: {results_passed} passed")
+        };
+        results_passed = results_before;
         let context = call.usage.context();
         match previous {
             None => growth.starting_tokens = u128::from(context),
             Some(previous) => {
-                let step = Step::between(previous, call);
+                let step = Step::between(&Adjacent {
+                    previous,
+                    call,
+                    arrived,
+                });
                 growth.calls_after_first = count_one(growth.calls_after_first);
                 growth.output_tokens = add(growth.output_tokens, u128::from(step.output));
-                growth.input_tokens = add(growth.input_tokens, u128::from(step.input));
+                growth.result_tokens = add(growth.result_tokens, u128::from(step.results));
+                growth.other_tokens = add(growth.other_tokens, u128::from(step.other));
                 let active = step.gap_milliseconds.min(ACTIVE_GAP_MILLISECONDS_MAX);
                 progress.active_milliseconds = plus(progress.active_milliseconds, active);
                 progress.elapsed_milliseconds =
@@ -292,19 +323,38 @@ fn session_growth(transcript: &Transcript, stretch: Stretch<'_>) -> Growth {
     growth
 }
 
+struct Adjacent<'a> {
+    previous: &'a Call,
+    call: &'a Call,
+    arrived: &'a [ToolOutcome],
+}
+
 struct Step {
     output: u64,
-    input: u64,
+    results: u64,
+    other: u64,
     gap_milliseconds: u64,
 }
 
 impl Step {
-    fn between(previous: &Call, call: &Call) -> Self {
+    fn between(adjacent: &Adjacent<'_>) -> Self {
+        let Adjacent {
+            previous,
+            call,
+            arrived,
+        } = adjacent;
         let before = previous.usage.context();
         let grown = call.usage.context().saturating_sub(before);
         let output = previous.usage.output.min(grown);
         let Some(input) = grown.checked_sub(output) else {
             unreachable!("the output counted is at most the growth: {output} of {grown}")
+        };
+        let characters = arrived
+            .iter()
+            .fold(0, |sum, outcome| plus(sum, outcome.characters));
+        let results = estimated_tokens(characters).min(input);
+        let Some(other) = input.checked_sub(results) else {
+            unreachable!("the results counted are at most the input: {results} of {input}")
         };
         let from = previous.timestamp.as_millisecond();
         let to = call.timestamp.as_millisecond();
@@ -314,7 +364,8 @@ impl Step {
         };
         Self {
             output,
-            input,
+            results,
+            other,
             gap_milliseconds,
         }
     }
@@ -353,10 +404,4 @@ fn main_model(calls: &[Call]) -> String {
         unreachable!("a session measured holds a call")
     };
     model.to_owned()
-}
-
-fn rounded_quotient(amount: u128, divisor: u128) -> Option<u128> {
-    let half = divisor.checked_div(2)?;
-    let raised = add(amount, half);
-    raised.checked_div(divisor)
 }
