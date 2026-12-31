@@ -437,6 +437,18 @@ mod given_a_transcript_store {
     }
 
     #[test]
+    fn when_split_by_week_then_the_growth_of_each_week_is_printed() {
+        let scratch = store();
+
+        let output = scratch.report(&["--by", "week", "--format", "json"]);
+
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["growth"]["by"], "week");
+        assert_eq!(report["growth"]["groups"][0]["group"], "2026-10-26");
+        assert_eq!(report["growth"]["all"]["sessions"], 3);
+    }
+
+    #[test]
     fn when_a_range_is_given_then_records_outside_it_are_left_out() {
         let scratch = store();
 

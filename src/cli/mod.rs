@@ -25,6 +25,7 @@ pub struct ReportArguments {
     /// The context, in tokens, the context-cap simulation restarts a session before.
     pub cap: Option<u64>,
     pub format: Format,
+    pub by: Option<Grouping>,
 }
 
 /// The ends of a report's range, as `--since` and `--until` give them.
@@ -49,6 +50,22 @@ pub enum Format {
     Json,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grouping {
+    Week,
+    Model,
+}
+
+impl Grouping {
+    #[must_use]
+    pub const fn spelling(self) -> &'static str {
+        match self {
+            Self::Week => "week",
+            Self::Model => "model",
+        }
+    }
+}
+
 /// Every flag `meter report` takes a value for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flag {
@@ -58,6 +75,7 @@ pub enum Flag {
     Project,
     Cap,
     Format,
+    By,
 }
 
 impl Flag {
@@ -71,6 +89,7 @@ impl Flag {
             Self::Project => "--project",
             Self::Cap => "--cap",
             Self::Format => "--format",
+            Self::By => "--by",
         }
     }
 }
@@ -108,12 +127,13 @@ pub fn parse_arguments(arguments: &[String]) -> Result<Command, UsageFault> {
 }
 
 /// Parses the flags after `report`: `--since` and `--until` once each, `--session` and
-/// `--project` as often as given, and `--cap` and `--format` once each.
+/// `--project` as often as given, and `--cap`, `--format`, and `--by` once each.
 fn parse_report(words: &[&str]) -> Result<ReportArguments, UsageFault> {
     let mut since = None;
     let mut until = None;
     let mut cap = None;
     let mut format = None;
+    let mut by = None;
     let mut sessions = Vec::new();
     let mut projects = Vec::new();
     let mut given = Vec::new();
@@ -127,12 +147,16 @@ fn parse_report(words: &[&str]) -> Result<ReportArguments, UsageFault> {
             "--project" => Flag::Project,
             "--cap" => Flag::Cap,
             "--format" => Flag::Format,
+            "--by" => Flag::By,
             other => return Err(UsageFault::UnknownArgument(other.to_owned())),
         };
         let Some(value) = remaining.next() else {
             return Err(UsageFault::MissingValue(flag));
         };
-        let single = matches!(flag, Flag::Since | Flag::Until | Flag::Cap | Flag::Format);
+        let single = match flag {
+            Flag::Since | Flag::Until | Flag::Cap | Flag::Format | Flag::By => true,
+            Flag::Session | Flag::Project => false,
+        };
         if single {
             if given.contains(&flag) {
                 return Err(UsageFault::RepeatedFlag(flag));
@@ -146,6 +170,7 @@ fn parse_report(words: &[&str]) -> Result<ReportArguments, UsageFault> {
             Flag::Project => projects.push(parse_project(value)?),
             Flag::Cap => cap = Some(parse_cap(value)?),
             Flag::Format => format = Some(parse_format(value)?),
+            Flag::By => by = Some(parse_grouping(value)?),
         }
     }
     Ok(ReportArguments {
@@ -154,6 +179,7 @@ fn parse_report(words: &[&str]) -> Result<ReportArguments, UsageFault> {
         projects,
         cap,
         format: format.unwrap_or_default(),
+        by,
     })
 }
 
@@ -198,6 +224,14 @@ fn parse_format(value: &str) -> Result<Format, UsageFault> {
         "json" => Ok(Format::Json),
         _ => Err(UsageFault::InvalidValue(Flag::Format, value.to_owned())),
     }
+}
+
+fn parse_grouping(value: &str) -> Result<Grouping, UsageFault> {
+    let groupings = [Grouping::Week, Grouping::Model];
+    let named = groupings
+        .into_iter()
+        .find(|grouping| grouping.spelling() == value);
+    named.ok_or_else(|| UsageFault::InvalidValue(Flag::By, value.to_owned()))
 }
 
 /// A whole number of tokens above zero, written in digits alone.

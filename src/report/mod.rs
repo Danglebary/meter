@@ -10,6 +10,7 @@ mod carry;
 mod content;
 mod context;
 mod cost;
+mod growth;
 mod price;
 mod range;
 mod rebuilds;
@@ -31,6 +32,10 @@ pub use context::{
     Band, CONTEXT_BAND_EDGES_TOKENS, ContextSection, LONG_CONTEXT_FLOOR_TOKENS, context_section,
 };
 pub use cost::{Buckets, CostSection, Spend, Ttl, Writes, cost_section};
+pub use growth::{
+    ACTIVE_GAP_MILLISECONDS_MAX, Group, Growth, GrowthInput, GrowthSection,
+    OVERSIZED_FLOOR_CHARACTERS, Progress, Results, Source, estimated_tokens, growth_section,
+};
 pub use price::{Cost, PRICES_AS_OF, cache_read_rate, cost};
 pub use range::{Location, Range, RangeFault, Selection, Thread};
 pub use rebuilds::{
@@ -41,11 +46,14 @@ pub use render::{to_json, to_text};
 pub use sessions::{SessionSection, Spread, session_section, spread};
 pub use subagents::{Agents, SubagentSection, agent_type, subagent_section};
 pub use transcript::{
-    Call, Fold, Line, Opening, Prior, Record, SYNTHETIC_MODEL, Transcript, Turn, Usage, read_line,
+    Call, Fold, Line, Opening, Prior, Record, SYNTHETIC_MODEL, ToolOutcome, Transcript, Turn,
+    Usage, read_line,
 };
 
+use crate::cli::Grouping;
 use crate::restart::RestartCommands;
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use tally::plus;
 
 /// The most transcripts a report reads.
@@ -60,6 +68,7 @@ pub struct Report {
     pub cost: CostSection,
     pub context: ContextSection,
     pub sessions: SessionSection,
+    pub growth: GrowthSection,
     pub rebuilds: RebuildSection,
     pub subagents: SubagentSection,
     pub fill: FillSection,
@@ -77,6 +86,8 @@ impl Report {
             unread,
             cap,
             restart_commands,
+            by,
+            zone,
         } = gathered;
         Self {
             range,
@@ -85,6 +96,11 @@ impl Report {
             cost: cost_section(transcripts),
             context: context_section(transcripts),
             sessions: session_section(transcripts),
+            growth: growth_section(GrowthInput {
+                transcripts,
+                by,
+                zone,
+            }),
             rebuilds: rebuild_section(transcripts),
             subagents: subagent_section(transcripts),
             fill: fill_section(transcripts),
@@ -105,6 +121,8 @@ pub struct Gathered<'a> {
     pub unread: u64,
     pub cap: Option<u64>,
     pub restart_commands: &'a RestartCommands,
+    pub by: Option<Grouping>,
+    pub zone: &'a TimeZone,
 }
 
 /// How many sessions, subagents, and calls a report measured, what it left out, and when

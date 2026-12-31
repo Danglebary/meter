@@ -25,3 +25,10 @@ pub fn add(sum: u128, part: u128) -> u128 {
     };
     total
 }
+
+#[must_use]
+pub fn rounded_quotient(amount: u128, divisor: u128) -> Option<u128> {
+    let half = divisor.checked_div(2)?;
+    let raised = add(amount, half);
+    raised.checked_div(divisor)
+}

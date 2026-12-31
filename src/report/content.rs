@@ -3,6 +3,8 @@
 //! read and a tool result once its call is known. A character is a Unicode scalar value,
 //! the unit jq's `length` counts.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use claude_code_transcript::record::{self, Attachment, ResultPart, ToolResult, UserBlock};
 use serde_json::Value;
 
@@ -15,6 +17,7 @@ const SHELL_INPUT_TAG: &str = "bash-input";
 const BASH_TOOL: &str = "Bash";
 const COMMAND_FIELD: &str = "command";
 const DIRECTORY_CHANGE: &str = "cd ";
+const COMMENT_OPENING: char = '#';
 
 /// One thing a record adds to the context.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,6 +179,28 @@ fn json_characters(value: &Value) -> u64 {
     characters(&value.to_string())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Fingerprint {
+    hash: u64,
+    characters: u64,
+}
+
+#[must_use]
+pub fn fingerprint(parts: &[ResultPart]) -> Option<Fingerprint> {
+    let mut hasher = DefaultHasher::new();
+    for part in parts {
+        match part {
+            ResultPart::Text(text) => text.hash(&mut hasher),
+            ResultPart::Other(value) => value.to_string().hash(&mut hasher),
+            ResultPart::Image => return None,
+        }
+    }
+    Some(Fingerprint {
+        hash: hasher.finish(),
+        characters: content_characters(parts),
+    })
+}
+
 fn characters(text: &str) -> u64 {
     let Ok(count) = u64::try_from(text.chars().count()) else {
         unreachable!("the characters of a bounded line fit a u64")
@@ -183,15 +208,13 @@ fn characters(text: &str) -> u64 {
     count
 }
 
-/// The program a Bash command line runs: the first word of its first line that is no shell
-/// variable assignment, after a leading `cd` into a directory joined by `&&` or `;`.
 #[must_use]
 pub fn program(command: &str) -> Option<String> {
     let trimmed = command.trim_start();
     let after_cd = if trimmed.starts_with(DIRECTORY_CHANGE) {
         let joint = trimmed
             .char_indices()
-            .find(|&(_, letter)| letter == '&' || letter == ';')
+            .find(|&(_, letter)| ['&', ';', '\n'].contains(&letter))
             .map(|(index, _)| index);
         match joint.and_then(|index| trimmed.get(index..)) {
             Some(rest) => rest.trim_start_matches(['&', ';']).trim_start(),
@@ -200,9 +223,10 @@ pub fn program(command: &str) -> Option<String> {
     } else {
         trimmed
     };
-    let first_line = after_cd.lines().next()?;
-    let word = first_line
-        .split_whitespace()
+    let word = after_cd
+        .lines()
+        .filter(|line| !line.trim_start().starts_with(COMMENT_OPENING))
+        .flat_map(str::split_whitespace)
         .find(|word| !is_assignment(word))?;
     Some(word.trim_end_matches(';').to_owned())
 }

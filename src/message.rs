@@ -22,6 +22,7 @@ Report flags, each narrowing what is measured; with none, every transcript is:
   --session <id>             The session and its subagents. Repeatable.
   --project <path>           The sessions started in this directory. Repeatable.
   --cap <tokens>             Simulate restarting each main session before this context.
+  --by <week|model>          Split how fast the context grows, and from what, by this.
   --format <text|json>       The form printed; text when absent.
 
 A timestamp carries its offset: 2026-10-30T22:35:23Z or 2026-10-30T15:35:23-07:00.
@@ -58,6 +59,7 @@ const fn expected(flag: Flag) -> &'static str {
         Flag::Project => "a directory",
         Flag::Cap => "a whole number of tokens above zero",
         Flag::Format => "`text` or `json`",
+        Flag::By => "`week` or `model`",
     }
 }
 

@@ -294,6 +294,8 @@ fn run_report(arguments: &ReportArguments) -> u8 {
         unread,
         cap: arguments.cap,
         restart_commands: &restart_commands,
+        by: arguments.by,
+        zone: &zone,
     });
     let printed = match arguments.format {
         Format::Text => to_text(&report, &zone),

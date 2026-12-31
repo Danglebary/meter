@@ -4,7 +4,7 @@
 
 use super::render::{Portion, dollars, millions, share};
 use super::*;
-use crate::cli::{Bound, Bounds};
+use crate::cli::{Bound, Bounds, Grouping};
 use jiff::civil::date;
 use jiff::tz::{TimeZone, offset};
 use serde_json::json;
@@ -622,6 +622,8 @@ mod given_a_report_to_render {
             unread: 0,
             cap: None,
             restart_commands: &RestartCommands::default(),
+            by: Some(Grouping::Model),
+            zone: &zone(),
         })
     }
 
@@ -671,6 +673,17 @@ Per main session, over 1 session
                          p10    median       p90       max
   starting context   120,010   120,010   120,010   120,010
   calls                    2         2         2         2
+
+How fast a main session's context grows, in tokens, and the median calls, prompts, and minutes of the sessions that reached 300k
+                    sessions   per call   per prompt   per active hour   reached 300k   calls   prompts   active min   elapsed min
+  claude-opus-5-5          1          0            -                 0              0       -         -            -             -
+  all                      1          0            -                 0              0       -         -            -             -
+  A session is measured up to its first compaction. A gap between calls counts as active for at most 5 minutes, and a prompt counts where a call answered it, whether the user, a script, or a plugin sent it. A session counts under the model that ran most of its calls.
+
+What a main session's context is made of, in mean tokens a session, with tool results estimated at 2.5 characters a token
+                    startup            model output          tool results          everything else
+  claude-opus-5-5   120,010   100.0%              0   0.0%              0   0.0%                 0   0.0%
+  all               120,010   100.0%              0   0.0%              0   0.0%                 0   0.0%
 
 Cache rebuilds: calls after their transcript's first writing over half of a context above 30k
   main   gap under 5m   within both TTLs   1 rebuild   $1.00   1 after a model switch
@@ -1097,6 +1110,10 @@ mod given_a_bash_command_line {
             ("  cd /home/p && just check", Some("just")),
             ("cd /home/p; rg foo", Some("rg")),
             ("S=/tmp/scratch; jq . \"$S/a.json\"", Some("jq")),
+            ("S=/tmp/scratch\njq . \"$S/a.json\"", Some("jq")),
+            ("cd /home/p\ncargo test", Some("cargo")),
+            ("# the newest first\nls -t", Some("ls")),
+            ("S=/tmp/scratch", None),
             ("FOO=1 BAR=2 cargo test", Some("cargo")),
             ("for f in a b; do echo $f; done", Some("for")),
             ("1>&2 echo", Some("1>&2")),
@@ -1783,6 +1800,8 @@ mod given_a_context_cap {
             unread: 0,
             cap: Some(CAP_TOKENS),
             restart_commands: &restart_commands(),
+            by: None,
+            zone: &zone(),
         });
 
         let text = to_text(&report, &zone());
@@ -1836,6 +1855,8 @@ Main-thread input side under the cap
                 unread: 0,
                 cap,
                 restart_commands: &RestartCommands::default(),
+                by: None,
+                zone: &zone(),
             });
 
             let text = to_text(&report, &zone());
@@ -1869,6 +1890,8 @@ Main-thread input side under the cap
             unread: 0,
             cap: Some(CAP_TOKENS),
             restart_commands: &restart_commands(),
+            by: None,
+            zone: &zone(),
         });
 
         let text = to_text(&report, &zone());
@@ -1904,5 +1927,525 @@ mod given_a_cap_outcome {
             };
             assert_eq!(outcome.difference(), expected, "{simulated}");
         }
+    }
+}
+
+mod given_main_sessions_whose_context_grows {
+    use super::*;
+
+    const MINUTE_MILLISECONDS: u64 = 1_000 * 60;
+
+    fn call_line(id: &'static str, at: &'static str, usage: Usage) -> String {
+        record(&Fixture {
+            id,
+            at,
+            model: "claude-opus-5-5",
+            usage,
+        })
+    }
+
+    fn model_line(id: &'static str, at: &'static str, model: &'static str) -> String {
+        record(&Fixture {
+            id,
+            at,
+            model,
+            usage: Usage::default(),
+        })
+    }
+
+    fn tool_line(id: &str, at: &str, command: &str) -> String {
+        json!({
+            "type": "assistant",
+            "sessionId": SESSION,
+            "timestamp": at,
+            "message": {
+                "id": format!("m-{id}"),
+                "model": "claude-opus-5-5",
+                "content": [{ "type": "tool_use", "id": id, "name": "Bash", "input": { "command": command } }],
+                "usage": { "output_tokens": 10 }
+            }
+        })
+        .to_string()
+    }
+
+    fn result_line(id: &str, at: &str, content: &serde_json::Value) -> String {
+        json!({
+            "type": "user",
+            "sessionId": SESSION,
+            "timestamp": at,
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": id, "content": content }] }
+        })
+        .to_string()
+    }
+
+    fn grown(transcripts: &[Transcript], by: Option<Grouping>) -> GrowthSection {
+        growth_section(GrowthInput {
+            transcripts,
+            by,
+            zone: &zone(),
+        })
+    }
+
+    fn growth_of(lines: &[String]) -> Growth {
+        let transcript = folded_lines(lines, Range::default());
+        grown(&[transcript], None).all
+    }
+
+    fn results_of(lines: &[String]) -> Results {
+        let growth = growth_of(lines);
+        let source = Source {
+            tool: "Bash".to_owned(),
+            program: Some("cat".to_owned()),
+        };
+        *growth.results.get(&source).unwrap()
+    }
+
+    #[test]
+    fn when_a_call_follows_another_then_its_growth_past_the_others_output_is_input() {
+        let before = Usage {
+            cache_read: 50_000,
+            output: 1_000,
+            ..Usage::default()
+        };
+        let after = Usage {
+            cache_read: 54_000,
+            output: 700,
+            ..Usage::default()
+        };
+
+        let growth = growth_of(&[
+            call_line("a", "2026-10-30T10:00:00Z", before),
+            call_line("b", "2026-10-30T10:01:00Z", after),
+        ]);
+
+        assert_eq!(growth.starting_tokens, 50_000);
+        assert_eq!(growth.output_tokens, 1_000);
+        assert_eq!(growth.other_tokens, 3_000);
+        assert_eq!(growth.tokens_per_call(), Some(4_000));
+    }
+
+    #[test]
+    fn when_the_context_shrinks_then_the_call_adds_nothing() {
+        let growth = growth_of(&[
+            reading_line("a", "2026-10-30T10:00:00Z", 50_000),
+            reading_line("b", "2026-10-30T10:01:00Z", 40_000),
+            reading_line("c", "2026-10-30T10:02:00Z", 42_000),
+        ]);
+
+        assert_eq!(growth.grown_tokens(), 2_000);
+        assert_eq!(growth.tokens_per_call(), Some(1_000));
+    }
+
+    #[test]
+    fn when_a_result_arrives_between_calls_then_it_takes_its_estimate_of_the_growth() {
+        let growth = growth_of(&[
+            tool_line("t1", "2026-10-30T10:00:00Z", "cat a"),
+            result_line("t1", "2026-10-30T10:00:01Z", &json!("x".repeat(1_000))),
+            reading_line("b", "2026-10-30T10:01:00Z", 510),
+        ]);
+
+        assert_eq!(growth.output_tokens, 10);
+        assert_eq!(growth.result_tokens, 400);
+        assert_eq!(growth.other_tokens, 100);
+    }
+
+    #[test]
+    fn when_a_results_estimate_passes_the_growth_then_it_takes_no_more_than_the_growth() {
+        let growth = growth_of(&[
+            tool_line("t1", "2026-10-30T10:00:00Z", "cat a"),
+            result_line("t1", "2026-10-30T10:00:01Z", &json!("x".repeat(1_000))),
+            reading_line("b", "2026-10-30T10:01:00Z", 310),
+        ]);
+
+        assert_eq!(growth.result_tokens, 300);
+        assert_eq!(growth.other_tokens, 0);
+    }
+
+    #[test]
+    fn when_a_session_holds_many_prompts_then_every_one_answered_counts() {
+        let mut lines = Vec::new();
+        let turns = [
+            ("a", "2026-10-30T10:00:00Z", "2026-10-30T10:00:01Z"),
+            ("b", "2026-10-30T10:01:00Z", "2026-10-30T10:01:01Z"),
+            ("c", "2026-10-30T10:02:00Z", "2026-10-30T10:02:01Z"),
+            ("d", "2026-10-30T10:03:00Z", "2026-10-30T10:03:01Z"),
+            ("e", "2026-10-30T10:04:00Z", "2026-10-30T10:04:01Z"),
+        ];
+        for (id, prompted, answered) in turns {
+            lines.push(prompt_line(prompted, "go on"));
+            lines.push(reading_line(id, answered, 50_000));
+        }
+
+        assert_eq!(growth_of(&lines).prompts, 5);
+    }
+
+    #[test]
+    fn when_a_gap_passes_five_minutes_then_five_of_them_are_active() {
+        let growth = growth_of(&[
+            reading_line("a", "2026-10-30T10:00:00Z", 50_000),
+            reading_line("b", "2026-10-30T10:01:00Z", 51_000),
+            reading_line("c", "2026-10-30T11:01:00Z", 56_000),
+        ]);
+
+        assert_eq!(growth.active_milliseconds, 6 * MINUTE_MILLISECONDS);
+        assert_eq!(growth.tokens_per_active_hour(), Some(60_000));
+    }
+
+    #[test]
+    fn when_a_session_holds_no_prompt_then_its_growth_is_left_out_of_the_growth_per_prompt() {
+        let prompted = folded_lines(
+            &[
+                prompt_line("2026-10-30T09:59:59Z", "begin"),
+                reading_line("a", "2026-10-30T10:00:00Z", 50_000),
+                reading_line("b", "2026-10-30T10:01:00Z", 51_000),
+            ],
+            Range::default(),
+        );
+        let unprompted = folded_lines(
+            &[
+                reading_line("c", "2026-10-30T10:00:00Z", 50_000),
+                reading_line("d", "2026-10-30T10:01:00Z", 90_000),
+            ],
+            Range::default(),
+        );
+
+        let growth = grown(&[prompted, unprompted], None).all;
+
+        assert_eq!(growth.tokens_per_prompt(), Some(1_000));
+        assert_eq!(growth.tokens_per_call(), Some(20_500));
+    }
+
+    #[test]
+    fn when_a_rate_falls_between_two_tokens_then_it_rounds_half_up() {
+        let growth = growth_of(&[
+            reading_line("a", "2026-10-30T10:00:00Z", 50_000),
+            reading_line("b", "2026-10-30T10:01:00Z", 50_003),
+            reading_line("c", "2026-10-30T10:02:00Z", 50_003),
+        ]);
+
+        assert_eq!(growth.tokens_per_call(), Some(2));
+    }
+
+    #[test]
+    fn when_a_session_is_one_call_then_it_has_no_rate_of_growth() {
+        let growth = growth_of(&[reading_line("a", "2026-10-30T10:00:00Z", 50_000)]);
+
+        assert_eq!(growth.sessions, 1);
+        assert_eq!(growth.tokens_per_call(), None);
+        assert_eq!(growth.tokens_per_prompt(), None);
+        assert_eq!(growth.tokens_per_active_hour(), None);
+    }
+
+    #[test]
+    fn when_prompts_are_counted_then_one_that_no_call_answers_is_left_out() {
+        let growth = growth_of(&[
+            prompt_line("2026-10-30T10:00:00Z", CLEAR_PROMPT),
+            prompt_line("2026-10-30T10:00:01Z", "begin"),
+            reading_line("a", "2026-10-30T10:00:02Z", 50_000),
+            reading_line("b", "2026-10-30T10:01:00Z", 51_000),
+            prompt_line("2026-10-30T10:02:00Z", "go on"),
+            reading_line("c", "2026-10-30T10:02:01Z", 52_000),
+            prompt_line("2026-10-30T10:03:00Z", "stop"),
+        ]);
+
+        assert_eq!(growth.prompts, 2);
+        assert_eq!(growth.tokens_per_prompt(), Some(1_000));
+    }
+
+    #[test]
+    fn when_a_session_reaches_300k_then_its_way_there_is_kept() {
+        let growth = growth_of(&[
+            prompt_line("2026-10-30T09:59:59Z", "begin"),
+            reading_line("a", "2026-10-30T10:00:00Z", 299_999),
+            prompt_line("2026-10-30T10:19:59Z", "go on"),
+            reading_line("b", "2026-10-30T10:20:00Z", 300_000),
+            reading_line("c", "2026-10-30T10:21:00Z", 310_000),
+        ]);
+
+        assert_eq!(
+            growth.reached,
+            [Progress {
+                calls: 2,
+                prompts: 2,
+                active_milliseconds: 5 * MINUTE_MILLISECONDS,
+                elapsed_milliseconds: 20 * MINUTE_MILLISECONDS,
+            }]
+        );
+    }
+
+    #[test]
+    fn when_a_session_compacts_then_it_is_measured_up_to_the_boundary() {
+        let text = json!("x".repeat(100));
+        let growth = growth_of(&[
+            tool_line("t1", "2026-10-30T10:00:00Z", "cat a"),
+            result_line("t1", "2026-10-30T10:00:01Z", &text),
+            tool_line("t2", "2026-10-30T10:01:00Z", "cat b"),
+            compaction_line("2026-10-30T10:01:30Z"),
+            result_line("t2", "2026-10-30T10:01:31Z", &text),
+            reading_line("c", "2026-10-30T10:02:00Z", 400_000),
+        ]);
+
+        assert_eq!(growth.calls_after_first, 1);
+        assert_eq!(growth.reached, []);
+        let results: u64 = growth.results.values().map(|results| results.results).sum();
+        assert_eq!(results, 1);
+    }
+
+    #[test]
+    fn when_a_transcript_opens_on_a_compaction_then_its_calls_are_measured() {
+        let growth = growth_of(&[
+            compaction_line("2026-10-30T09:59:00Z"),
+            reading_line("a", "2026-10-30T10:00:00Z", 50_000),
+            reading_line("b", "2026-10-30T10:01:00Z", 51_000),
+        ]);
+
+        assert_eq!(growth.grown_tokens(), 1_000);
+    }
+
+    #[test]
+    fn when_a_session_began_before_the_range_or_is_a_subagents_then_it_is_left_out() {
+        let lines = [
+            reading_line("a", "2026-10-29T10:00:00Z", 50_000),
+            reading_line("b", "2026-10-30T10:01:00Z", 51_000),
+        ];
+        let since = range(Bounds {
+            since: Some(Bound::Date(date(2026, 10, 30))),
+            until: None,
+        });
+        let begun_before = folded_lines(&lines, since);
+        let subagent = Transcript {
+            thread: Thread::Subagent,
+            ..folded_lines(&lines, Range::default())
+        };
+
+        let section = grown(&[begun_before, subagent], Some(Grouping::Week));
+
+        assert_eq!(section.all, Growth::default());
+        assert!(section.groups.is_empty());
+    }
+
+    #[test]
+    fn when_a_result_passes_20k_characters_then_it_is_oversized() {
+        let results = results_of(&[
+            tool_line("t1", "2026-10-30T10:00:00Z", "cat a"),
+            result_line("t1", "2026-10-30T10:00:01Z", &json!("x".repeat(20_000))),
+            tool_line("t2", "2026-10-30T10:01:00Z", "cat b"),
+            result_line("t2", "2026-10-30T10:01:01Z", &json!("x".repeat(20_001))),
+        ]);
+
+        assert_eq!(results.results, 2);
+        assert_eq!(results.characters, 40_001);
+        assert_eq!(results.oversized, 1);
+        assert_eq!(results.oversized_characters, 20_001);
+    }
+
+    #[test]
+    fn when_a_result_holds_an_earlier_ones_text_then_it_is_repeated() {
+        let results = results_of(&[
+            tool_line("t1", "2026-10-30T10:00:00Z", "cat a"),
+            result_line("t1", "2026-10-30T10:00:01Z", &json!("same")),
+            tool_line("t2", "2026-10-30T10:01:00Z", "cat b"),
+            result_line("t2", "2026-10-30T10:01:01Z", &json!("same")),
+            tool_line("t3", "2026-10-30T10:02:00Z", "cat c"),
+            result_line("t3", "2026-10-30T10:02:01Z", &json!("else")),
+        ]);
+
+        assert_eq!(results.repeated, 1);
+        assert_eq!(results.repeated_characters, 4);
+    }
+
+    #[test]
+    fn when_two_results_hold_images_then_neither_is_repeated() {
+        let image = json!([{ "type": "image", "source": { "type": "base64", "data": "x" } }]);
+
+        let results = results_of(&[
+            tool_line("t1", "2026-10-30T10:00:00Z", "cat a"),
+            result_line("t1", "2026-10-30T10:00:01Z", &image),
+            tool_line("t2", "2026-10-30T10:01:00Z", "cat b"),
+            result_line("t2", "2026-10-30T10:01:01Z", &image),
+        ]);
+
+        assert_eq!(results.results, 2);
+        assert_eq!(results.repeated, 0);
+    }
+
+    #[test]
+    fn when_split_by_week_then_a_session_falls_in_the_local_week_it_began() {
+        let sunday = folded_lines(
+            &[
+                reading_line("a", "2026-12-21T06:59:59Z", 50_000),
+                reading_line("b", "2026-12-23T10:00:00Z", 51_000),
+            ],
+            Range::default(),
+        );
+        let monday = folded_lines(
+            &[reading_line("c", "2026-12-21T07:00:00Z", 50_000)],
+            Range::default(),
+        );
+
+        let section = grown(&[monday, sunday], Some(Grouping::Week));
+
+        let sessions: Vec<(String, u64)> = section
+            .groups
+            .iter()
+            .map(|(group, growth)| (group.name(), growth.sessions))
+            .collect();
+        assert_eq!(
+            sessions,
+            [("2026-12-14".to_owned(), 1), ("2026-12-21".to_owned(), 1)]
+        );
+        assert_eq!(section.all.sessions, 2);
+    }
+
+    #[test]
+    fn when_split_by_model_then_a_session_falls_to_the_model_most_of_its_calls_ran() {
+        let session = folded_lines(
+            &[
+                model_line("a", "2026-10-30T10:00:00Z", "claude-opus-5-5"),
+                model_line("b", "2026-10-30T10:01:00Z", "claude-fable-5-1"),
+                model_line("c", "2026-10-30T10:02:00Z", "claude-fable-5-1"),
+            ],
+            Range::default(),
+        );
+
+        let section = grown(&[session], Some(Grouping::Model));
+
+        let groups: Vec<&Group> = section.groups.keys().collect();
+        assert_eq!(groups, [&Group::Model("claude-fable-5-1".to_owned())]);
+    }
+
+    fn two_sessions() -> [Transcript; 2] {
+        let same = json!("y".repeat(10_000));
+        let first = [
+            prompt_line("2026-10-30T09:59:59Z", "begin"),
+            tool_line("t1", "2026-10-30T10:00:00Z", "zcat a"),
+            result_line("t1", "2026-10-30T10:00:01Z", &json!("x".repeat(40_000))),
+            reading_line("b", "2026-10-30T10:10:00Z", 300_000),
+            tool_line("t2", "2026-10-30T10:11:00Z", "git log"),
+            result_line("t2", "2026-10-30T10:11:01Z", &same),
+        ];
+        let second = [
+            prompt_line("2026-10-30T09:59:59Z", "begin"),
+            tool_line("t1", "2026-10-30T10:00:00Z", "git log"),
+            result_line("t1", "2026-10-30T10:00:01Z", &same),
+            tool_line("t2", "2026-10-30T10:01:00Z", "git log"),
+            result_line("t2", "2026-10-30T10:01:01Z", &same),
+            reading_line("c", "2026-10-30T10:02:00Z", 100_000),
+            reading_line("d", "2026-10-30T10:03:31Z", 300_000),
+        ];
+        [
+            folded_lines(&first, Range::default()),
+            folded_lines(&second, Range::default()),
+        ]
+    }
+
+    #[test]
+    fn when_rendered_then_each_group_and_the_whole_take_a_row_in_every_table() {
+        let report = Report::of(Gathered {
+            range: Range::default(),
+            selection: &Selection::default(),
+            transcripts: &two_sessions(),
+            unread: 0,
+            cap: None,
+            restart_commands: &RestartCommands::default(),
+            by: Some(Grouping::Week),
+            zone: &zone(),
+        });
+
+        let text = to_text(&report, &zone());
+        let value: serde_json::Value = serde_json::from_str(&to_json(&report)).unwrap();
+
+        let whole = &value["growth"]["all"];
+        assert_eq!(whole["output_tokens"], json!(20));
+        assert_eq!(whole["tool_result_tokens"], json!(20_000));
+        assert_eq!(whole["other_tokens"], json!(579_980));
+        assert_eq!(whole["reached"]["calls"]["median"], json!(2));
+        assert_eq!(value["growth"]["groups"][0]["growth"], *whole);
+        let from = text.find("How fast a main session's").unwrap();
+        let to = text.find("\nCache rebuilds").unwrap();
+        assert_eq!(
+            text.get(from..to).unwrap(),
+            "\
+How fast a main session's context grows, in tokens, and the median calls, prompts, and minutes of the sessions that reached 300k
+               sessions   per call   per prompt   per active hour   reached 300k   calls   prompts   active min   elapsed min
+  2026-10-26          2    120,000      300,000         3,782,837              2       2         1            4             4
+  all                 2    120,000      300,000         3,782,837              2       2         1            4             4
+  A session is measured up to its first compaction. A gap between calls counts as active for at most 5 minutes, and a prompt counts where a call answered it, whether the user, a script, or a plugin sent it. A session counts in the week, named by its Monday, that its first call began in.
+
+What a main session's context is made of, in mean tokens a session, with tool results estimated at 2.5 characters a token
+               startup          model output          tool results          everything else
+  2026-10-26         0   0.0%             10   0.0%         10,000   3.3%           289,990   96.7%
+  all                0   0.0%             10   0.0%         10,000   3.3%           289,990   96.7%
+
+Tool results in the main thread, each share being of the row's characters: a large one holds over 20,000, and a repeated one the text of an earlier result in its session
+               results   mean characters   large   large share   repeated   repeated share
+  2026-10-26         4            17,500       1         57.1%          1            14.3%
+  all                4            17,500       1         57.1%          1            14.3%
+
+The same results by tool, and Bash's by program, each share being of all their characters
+               results   mean characters   share   large   large share   repeated   repeated share
+  Bash: zcat         1            40,000   57.1%       1         57.1%          0             0.0%
+  Bash: git          3            10,000   42.9%       0          0.0%          1            14.3%
+
+Tokens of tool results added per call, by the tools and programs that added most, estimated the same way
+               Bash: zcat   Bash: git   the rest
+  2026-10-26        3,200       2,400          0
+  all               3,200       2,400          0
+"
+        );
+    }
+}
+
+mod given_results_of_many_programs {
+    use super::*;
+
+    #[test]
+    fn when_rendered_then_the_programs_past_the_fifteenth_share_a_row() {
+        let mut lines = Vec::new();
+        for index in 0..17 {
+            let id = format!("t{index}");
+            lines.push(
+                json!({
+                    "type": "assistant",
+                    "sessionId": SESSION,
+                    "timestamp": "2026-10-30T10:00:00Z",
+                    "message": {
+                        "id": id,
+                        "model": "claude-opus-5-5",
+                        "content": [{ "type": "tool_use", "id": id, "name": "Bash", "input": { "command": format!("run{index:02}") } }],
+                        "usage": { "output_tokens": 10 }
+                    }
+                })
+                .to_string(),
+            );
+            lines.push(
+                json!({
+                    "type": "user",
+                    "sessionId": SESSION,
+                    "timestamp": "2026-10-30T10:00:01Z",
+                    "message": { "content": [{ "type": "tool_result", "tool_use_id": id, "content": id }] }
+                })
+                .to_string(),
+            );
+        }
+        let report = Report::of(Gathered {
+            range: Range::default(),
+            selection: &Selection::default(),
+            transcripts: &[folded_lines(&lines, Range::default())],
+            unread: 0,
+            cap: None,
+            restart_commands: &RestartCommands::default(),
+            by: None,
+            zone: &zone(),
+        });
+
+        let text = to_text(&report, &zone());
+
+        let rest = text
+            .lines()
+            .find(|line| line.contains("2 other tools and programs"))
+            .unwrap();
+        let figures: Vec<&str> = rest.split_whitespace().skip(5).collect();
+        assert_eq!(figures, ["2", "2", "9.8%", "0", "0.0%", "0", "0.0%"]);
     }
 }
